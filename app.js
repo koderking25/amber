@@ -8,12 +8,12 @@ import {
 import {
   P, onPlayer, toggle, next, prev, seek, seekBy, setVolume, toggleMute, toggleShuffle, cycleRepeat, getUpcoming,
   jumpTo, removeUpcoming, clearQueue, restoreSession, setToast, playList,
-  surprise, albumShuffle, startRadio, setRate, setLoopPoint, clearLoop, setSleep, cancelSleep,
+  surprise, albumShuffle, startRadio, setRate, setLoopPoint, clearLoop, setSleep, cancelSleep, nowTime, resumeFrom,
 } from './player.js';
 import {
   $, $$, go, toast, openMenu, closeMenu, albumArt, artistArt, collageArt, likedArt, collArt, trackArt, mixArt,
   fabClick, playCtx, lists, trackMenu, ctxMenu, refreshPlaying, renderVirtual, clearVirtual, contextIds,
-  editPlaylist, prompt, ctxIsCurrent, albumsFor, saveMixAsPlaylist, setAlbumGenre, changeGenrePrompt,
+  editPlaylist, prompt, ctxIsCurrent, albumsFor, saveMixAsPlaylist, setAlbumGenre, changeGenrePrompt, likeFx,
 } from './ui.js';
 import * as V from './views.js';
 
@@ -286,6 +286,10 @@ function renderFull() {
     <button class="fp-close" data-closefull title="Close (Esc)">${icon('chevronDown', 22)}</button>
     <div class="fp-inner">
       <div class="fp-left">
+        <div class="fp-lyrhead"><div class="la">${t.img ? `<img src="art/${t.img}_s.jpg" alt="">` : albumArt(al, true)}</div>
+          <div class="meta"><div class="fp-t">${esc(t.t)}</div><div class="fp-a">${esc(t.a)}</div></div>
+          <button class="cbtn heart${S.likes.has(t.i) ? ' on' : ''}" data-like="${t.i}">${icon(S.likes.has(t.i) ? 'heartFill' : 'heart', 24)}</button>
+          <button class="cbtn" data-fpmenu>${icon('more', 24)}</button></div>
         <div class="fp-art${P.playing ? '' : ' paused'}" id="fp-art">${t.img ? `<img class="lo" src="art/${t.img}_s.jpg" alt=""><img class="hi" src="art/${t.img}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al)}</div>
         <div class="fp-ctl">
           <div class="fp-title-row"><div class="meta"><div class="fp-t">${esc(t.t)}</div><div class="fp-a"><a href="#/artist/${encodeURIComponent(t.ak)}" data-closefull>${esc(t.a)}</a> — <a href="#/album/${t.al}" data-closefull>${esc(al?.name || '')}</a></div></div>
@@ -300,6 +304,7 @@ function renderFull() {
             <button class="cbtn mid" data-act="next">${icon('next', 34)}</button>
             <button class="cbtn mini${P.repeat !== 'off' ? ' on' : ''}" data-act="repeat">${icon(P.repeat === 'one' ? 'repeat1' : 'repeat', 22)}</button>
           </div>
+          <div class="fp-extra"><button class="cbtn${fpTab === 'lyrics' ? ' on' : ''}" data-fplyr title="Lyrics">${icon('lyrics', 22)}</button><button class="cbtn${fpTab === 'next' && !document.body.classList.contains('phone') ? ' on' : ''}" data-fpqueue title="Up Next">${icon('list', 22)}</button></div>
           <div class="fp-vol">${icon('volumeLow', 18)}<div class="bar" id="fp-vol" style="flex:1"><div class="track"><div class="fill" style="width:${vol * 100}%"></div></div><div class="knob" style="left:${vol * 100}%"></div></div>${icon('volume', 18)}</div>
         </div>
       </div>
@@ -308,6 +313,7 @@ function renderFull() {
         <div class="fp-list${fpTab === 'lyrics' ? ' lyr-mode' : ''}">${fpLight ? '' : fpPanel(t)}</div>
       </div>
     </div>`;
+  $('#fullplayer').classList.toggle('lyrics-on', fpTab === 'lyrics');
   const inner = $('#fullplayer .fp-inner'), list = $('#fullplayer .fp-list');
   if (inner) inner.scrollTop = keep.inner; if (list) list.scrollTop = keep.list;
   // a new song: the cover slides in from the side you skipped towards
@@ -362,44 +368,118 @@ function syncFullButtons() {
   const b = $('#fullplayer [data-act="toggle"]'); if (b) b.innerHTML = icon(P.playing ? 'pause' : 'play', 46);
 }
 function fpPanel(t) { return fpTab === 'next' ? queueBody() : fpTab === 'lyrics' ? lyricsPanel(t) : fpInfo(t); }
-// ---- synced lyrics: the line being sung is lit up and kept in view; tap a line to jump there
-let lyrLines = null, lyrIdx = -1, lyrUserScroll = 0;
-function lyricsPanel(t) {
-  lyrLines = null; lyrIdx = -1;
-  setTimeout(() => fillLyrics(t), 0);
-  return `<div class="lyrics" data-lyr="${t.i}"><div class="lyr-msg">Looking for lyrics…</div></div>`;
+// ---- lyrics, Apple Music–style with an Amber twist: big bold lines, the sung line lit and filling with
+// a warm glow as it's sung, the others soft and slightly out of focus, the list gliding up in a gentle
+// staggered wave, breathing dots during instrumental breaks. Tap a line to jump there.
+function setFpTab(tab) {
+  if (tab === fpTab) return;
+  const go = () => { fpTab = tab; renderFull(); };
+  const phone = document.body.classList.contains('phone');
+  if (phone && document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(go);
+  else go();
 }
+let lyr = null, lyrIdx = -1, lyrUserScroll = 0, lyrRaf = 0;
+function lyricsPanel(t) {
+  lyr = null; lyrIdx = -1;
+  setTimeout(() => fillLyrics(t), 0);
+  return `<div class="lyrics" data-lyr="${t.i}"><div class="lyr-msg"><span class="lyr-dots"><i></i><i></i><i></i></span></div></div>`;
+}
+const gapHtml = '<span class="lyr-dots"><i></i><i></i><i></i></span>';
 async function fillLyrics(t) {
   const r = await getLyrics(t);
   const el = $(`#fullplayer .lyrics[data-lyr="${t.i}"]`); if (!el) return;
-  const lines = r.synced ? parseLrc(r.synced) : null;
+  let lines = r.synced ? parseLrc(r.synced) : null;
   if (lines?.length) {
-    lyrLines = lines; lyrIdx = -1;
+    // an instrumental intro gets the breathing dots too
+    if (lines[0].t > 5) lines.unshift({ t: 0.4, text: '' });
+    const du = t.du || P.duration || 0;
+    lyr = lines.map((l, i) => {
+      const nx = lines[i + 1]?.t ?? Math.max(l.t + 4, du || l.t + 4);
+      const span = Math.max(0.6, nx - l.t);
+      return { t: l.t, end: nx, fill: l.text ? Math.min(span * 0.9, 1.4 + l.text.length * 0.11) : span, gap: !l.text };
+    });
+    lyrIdx = -1;
     el.dataset.synced = '1';
-    el.innerHTML = lines.map((l, i) => `<p data-t="${l.t}" data-i="${i}">${l.text ? esc(l.text) : '<span class="lyr-gap">♪</span>'}</p>`).join('') + '<div class="lyr-src">Lyrics from LRCLIB</div>';
-    syncLyrics(true);
-  } else if (r.plain) el.innerHTML = `<div class="lyr-plain">${esc(r.plain).replace(/\n/g, '<br>')}</div><div class="lyr-src">Lyrics from LRCLIB · not synced to the music</div>`;
-  else el.innerHTML = `<div class="lyr-msg">${r.instrumental ? 'This one’s an instrumental — just enjoy the music.' : r.offline ? 'Lyrics need an internet connection the first time.' : 'No lyrics found for this song.'}</div>`;
+    el.innerHTML = lines.map((l, i) => `<p data-t="${l.t}" data-i="${i}"${l.text ? '' : ' class="gap"'}>${l.text ? `<span>${esc(l.text)}</span>` : gapHtml}</p>`).join('') + '<div class="lyr-src">Lyrics from LRCLIB</div>';
+    syncLyrics(true); lyrLoop();
+  } else if (r.plain) el.innerHTML = `<div class="lyr-plain">${r.plain.split(/\n/).map((x) => `<p>${esc(x) || '&nbsp;'}</p>`).join('')}</div><div class="lyr-src">Lyrics from LRCLIB · not timed to the music</div>`;
+  else el.innerHTML = `<div class="lyr-msg">${r.instrumental ? `<b>Instrumental</b>Nothing to sing along to — just enjoy the music.` : r.offline ? `<b>You're offline</b>Lyrics need an internet connection the first time you open them.` : `<b>No lyrics yet</b>We couldn't find lyrics for this song.`}</div>`;
+}
+function lyrLoop() {
+  cancelAnimationFrame(lyrRaf);
+  const tick = () => {
+    if (!lyr || !fpOpen || fpTab !== 'lyrics') return;
+    syncLyrics();
+    lyrRaf = requestAnimationFrame(tick);
+  };
+  lyrRaf = requestAnimationFrame(tick);
 }
 function syncLyrics(jump = false) {
-  if (!lyrLines || !fpOpen || fpTab !== 'lyrics') return;
+  if (!lyr || !fpOpen || fpTab !== 'lyrics') return;
   const el = $('#fullplayer .lyrics[data-synced]'); if (!el) return;
-  const now = (P.time || 0) + 0.25;
-  let i = -1; for (let k = 0; k < lyrLines.length && lyrLines[k].t <= now; k++) i = k;
-  if (i === lyrIdx && !jump) return;
+  const now = nowTime() + 0.15;
+  let i = -1; for (let k = 0; k < lyr.length && lyr[k].t <= now; k++) i = k;
   const ps = el.children;
-  if (lyrIdx >= 0 && ps[lyrIdx]) ps[lyrIdx].classList.remove('on');
-  for (let k = Math.max(0, Math.min(i, lyrIdx) - 1); k < Math.max(i, lyrIdx) + 1 && k < lyrLines.length; k++) ps[k]?.classList.toggle('past', k < i);
-  if (jump) for (let k = 0; k < lyrLines.length; k++) ps[k]?.classList.toggle('past', k < i);
-  lyrIdx = i;
-  const cur = ps[i]; if (cur) cur.classList.add('on');
-  const box = $('#fullplayer .fp-list');
-  if (box && Date.now() - lyrUserScroll > 3500) {
-    const target = cur ? box.scrollTop + cur.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight * 0.36 : 0;
-    box.scrollTo({ top: Math.max(0, target), behavior: jump ? 'auto' : 'smooth' });
+  const free = Date.now() - lyrUserScroll < 3000;
+  el.classList.toggle('free', free);
+  // the line being sung fills from left to right (across wrapped rows too)
+  const cur = ps[i];
+  if (cur) { const L = lyr[i]; const p = Math.max(0, Math.min(1, (now - L.t) / L.fill)); cur.style.setProperty('--p', (p * 100).toFixed(1) + '%'); cur.style.setProperty('--pp', p.toFixed(3)); cur.classList.toggle('ending', L.gap && L.end - now < 0.6); }
+  if (i === lyrIdx && !jump) return;
+  const prev = lyrIdx; lyrIdx = i;
+  if (ps[prev]) { ps[prev].classList.remove('on', 'ending'); ps[prev].style.removeProperty('--p'); }
+  if (cur) cur.classList.add('on');
+  // focus: lines further from the one being sung are softer
+  const lo = Math.max(0, Math.min(i, prev < 0 ? i : prev) - 8), hi = Math.min(lyr.length, Math.max(i, prev) + 14);
+  for (let k = jump ? 0 : lo; k < (jump ? lyr.length : hi); k++) {
+    const d = Math.min(4, Math.abs(k - i));
+    const p = ps[k]; if (!p) continue;
+    p.dataset.d = k === i ? 0 : d; p.classList.toggle('past', k < i);
+  }
+  const box = $('#fullplayer .fp-list'); if (!box || free) return;
+  const anchor = cur || ps[0]; if (!anchor) return;
+  const target = Math.max(0, box.scrollTop + anchor.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight * (document.body.classList.contains('phone') ? 0.22 : 0.3));
+  const delta = target - box.scrollTop;
+  if (Math.abs(delta) < 2) return;
+  box.scrollTop = target;
+  if (jump || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // the gentle wave: every visible line starts where it was and glides into place, lower lines a beat later
+  const from = Math.max(0, i - 6), to = Math.min(ps.length, i + 14);
+  for (let k = from; k < to; k++) {
+    const p = ps[k]; if (!p || p.tagName !== 'P') continue;
+    p.getAnimations?.().forEach((x) => x.id === 'wave' && x.cancel());
+    const a = p.animate([{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }], { duration: 820, delay: Math.max(0, k - i + 1) * 42, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' });
+    a.id = 'wave';
   }
 }
 for (const ev of ['wheel', 'touchmove']) addEventListener(ev, (e) => { if (e.target.closest?.('.lyrics')) lyrUserScroll = Date.now(); }, { passive: true });
+
+// ---- "Continue from your Mac / iPhone": pick up what was playing on your other device
+let handoffSess = null;
+function checkHandoff() {
+  const phone = document.body.classList.contains('phone');
+  const s = phone ? S.state.macSession : S.state.phoneSession;
+  if (!s?.current || !S.byId.has(s.current) || P.playing) return hideHandoff();
+  const mine = S.state.session?.savedAt || 0;
+  const seen = +localStorage.getItem('amber.handoff') || 0;
+  if (s.at <= mine + 5000 || s.at <= seen || Date.now() - s.at > 3 * 864e5) return hideHandoff();
+  if (P.current === s.current && Math.abs((P.time || 0) - (s.time || 0)) < 15) return hideHandoff();
+  handoffSess = s;
+  const t = S.byId.get(s.current);
+  let el = $('#handoff');
+  if (!el) { el = document.createElement('div'); el.id = 'handoff'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="ho-art">${trackArt(t)}</div><div class="ho-meta"><div class="ho-k">${icon(phone ? 'laptop' : 'music', 13)} Continue from your ${phone ? 'Mac' : 'iPhone'}</div><div class="ho-t">${esc(t.t)} · ${esc(t.a)}</div></div>
+    <button class="ho-play" data-handoff title="Play">${icon('play', 18)}</button><button class="ho-x" data-handoff-x title="Not now">${icon('close', 16)}</button>`;
+  requestAnimationFrame(() => el.classList.add('in'));
+}
+function hideHandoff(dismiss = false) {
+  if (dismiss && handoffSess) localStorage.setItem('amber.handoff', String(handoffSess.at));
+  const el = $('#handoff'); if (!el) return;
+  el.classList.remove('in'); setTimeout(() => { if (!el.classList.contains('in')) el.remove(); }, 400);
+  if (dismiss) handoffSess = null;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(checkHandoff, 1200); });
+
 function fpInfo(t) {
   const al = t.album;
   const row = (k, v) => (v ? `<h4>${k}</h4><div>${esc(v)}</div>` : '');
@@ -411,6 +491,7 @@ let lastTrack = null;
 let lastPost = 0;
 const postState = () => { lastPost = Date.now(); window.webkit?.messageHandlers?.amber?.postMessage({ type: 'state', playing: P.playing, time: P.time }); };
 onPlayer((w) => {
+  if (w === 'state' && P.playing && handoffSess) hideHandoff();
   if (w === 'practice') {
     const sl = $('#practice-pop [data-rate]');
     if (sl && document.activeElement === sl) { $('#practice-pop .pp-row b').textContent = P.rate.toFixed(2) + '×'; for (const b of $$('[data-setrate]')) b.classList.toggle('on', +b.dataset.setrate === P.rate); }
@@ -447,6 +528,7 @@ function renderSidebarPlaying() {
 }
 
 on((what) => {
+  if (what === 'handoff') checkHandoff();
   if (what === 'likes') { renderPlayer(); for (const b of $$('[data-like]')) { const on = S.likes.has(b.dataset.like); b.classList.toggle('on', on); b.innerHTML = icon(on ? 'heartFill' : 'heart', b.closest('#fullplayer') ? 26 : b.closest('#player') ? 18 : 16); } if (route.name === 'liked') rerender(); else renderSidebar(); }
   if (what === 'playlists') { renderSidebar(); if (route.name === 'playlist' || route.name === 'library') rerender(); }
   if (what === 'pins') { renderSidebar(); if (['album', 'playlist', 'liked', 'downloads', 'mix', 'artist', 'collection'].includes(route.name)) refreshPinButtons(); }
@@ -494,7 +576,7 @@ document.addEventListener('click', async (e) => {
     toast(ps === 'none' ? `Downloading ${ids.length} song${ids.length === 1 ? '' : 's'} to this Mac` : 'Removed from downloads');
     return;
   }
-  if ((x = a('[data-like]'))) { e.stopPropagation(); const on = toggleLike(x.dataset.like); toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); return; }
+  if ((x = a('[data-like]'))) { e.stopPropagation(); const on = toggleLike(x.dataset.like); likeFx(x, on); if (!document.body.classList.contains('phone')) toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); return; }
   if ((x = a('[data-rowplay]'))) {
     const row = x.closest('.trow'); const l = lists.get(row.dataset.list);
     if (P.current === row.dataset.id) return toggle();
@@ -541,7 +623,11 @@ document.addEventListener('click', async (e) => {
   }
   if ((x = a('[data-fullplayer]'))) return openFull();
   if ((x = a('[data-closefull]'))) { closeFull(); if (x.dataset.go) return go(x.dataset.go); if (x.tagName !== 'A') return; }
-  if ((x = a('[data-fptab]'))) { fpTab = x.dataset.fptab; return renderFull(); }
+  if ((x = a('[data-fptab]'))) return setFpTab(x.dataset.fptab);
+  if (a('[data-fplyr]')) return setFpTab(fpTab === 'lyrics' ? 'next' : 'lyrics');
+  if (a('[data-fpqueue]')) { setFpTab('next'); if (document.body.classList.contains('phone')) setTimeout(() => $('#fullplayer .fp-right')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); return; }
+  if ((x = a('[data-handoff]'))) { const s = handoffSess; hideHandoff(true); if (s) { resumeFrom(s); toast('Picked up where you left off'); } return; }
+  if (a('[data-handoff-x]')) return hideHandoff(true);
   if ((x = a('.lyrics[data-synced] p[data-t]'))) { lyrUserScroll = 0; seek(+x.dataset.t); if (!P.playing) toggle(); return; }
   if ((x = a('[data-fpmenu]'))) { const r = x.getBoundingClientRect(); return trackMenu([P.current], r.left - 180, r.top - 300); }
   if ((x = a('[data-qx]'))) { e.stopPropagation(); return removeUpcoming(window.__q[+x.dataset.qx]); }
@@ -697,7 +783,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowUp' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); setVolume(P.volume + 0.08); }
   else if (e.key === 'ArrowDown' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); setVolume(P.volume - 0.08); }
   else if (e.key === '/') { e.preventDefault(); $('#search-input').focus(); }
-  else if (e.key.toLowerCase() === 'l' && P.current) { const on = toggleLike(P.current); toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); }
+  else if (e.key.toLowerCase() === 'l' && P.current) { const on = toggleLike(P.current); likeFx($(`#fullplayer [data-like="${P.current}"]`) || $(`#player [data-like="${P.current}"]`), on); toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); }
   else if (e.key.toLowerCase() === 'q') { queueOpen = !queueOpen; renderQueue(); renderPlayer(); }
   else if (e.key.toLowerCase() === 'f') fpOpen ? closeFull() : openFull();
   else if (e.key.toLowerCase() === 'g') $('[data-surprise]')?.click();
@@ -782,6 +868,7 @@ async function maybeReloadLibrary() {
   restoreSession();
   renderPlayer();
   render();
+  setTimeout(checkHandoff, 1500);
   requestAnimationFrame(() => { ls.style.opacity = '0'; setTimeout(() => ls.remove(), 500); });
   setInterval(async () => {
     const prevMode = S.status.mode;

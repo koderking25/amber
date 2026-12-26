@@ -143,9 +143,9 @@ export async function refreshStatus() {
 async function reloadShared() {
   try {
     const st = await (await fetch('/api/state')).json();
-    for (const k of ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden']) if (k in st) S.state[k] = st[k];
+    for (const k of ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden', 'skips', 'phoneSession', 'macSession']) if (k in st) S.state[k] = st[k];
     S.likes = new Set(S.state.likes); S.hidden = new Set(S.state.hidden || []);
-    emit('likes'); emit('playlists'); emit('hidden');
+    emit('likes'); emit('playlists'); emit('hidden'); emit('handoff');
   } catch {}
 }
 export async function refreshAvail() {

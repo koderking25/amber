@@ -363,8 +363,45 @@ body.phone .artist-banner .hero-sub { font-size: 13px; }
 body.phone .about-card .ac-img { height: 220px; }
 body.phone .about-card.has-img .ac-img::after { top: 100px; height: 120px; }
 body.phone .about-card p { font-size: 14px; }
-/* lyrics card in Now Playing: its own scrolling window, like Spotify's */
-body.phone #fullplayer .fp-list.lyr-mode { max-height: min(520px, 62vh); overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
-body.phone .lyrics { padding-bottom: 180px; }
-body.phone .lyrics p { font-size: 21px; padding: 6px 8px; }
-body.phone .lyrics p:hover { color: inherit; }
+/* ---- lyrics on the phone: Apple Music–style. The cover tucks into a small header, the lyrics fill
+   the screen over the cover's colours (slowly drifting), the controls stay at the bottom. ---- */
+body.phone #fullplayer .fp-extra { margin-top: 18px; justify-content: space-between; padding: 0 6px; }
+body.phone #fullplayer .fp-extra .cbtn { width: 40px; height: 40px; }
+body.phone #fullplayer.lyrics-on .fp-inner { display: flex; flex-direction: column; align-items: stretch; overflow: hidden; padding-top: calc(var(--st) + 56px); padding-bottom: calc(18px + var(--sb)); }
+body.phone #fullplayer.lyrics-on .fp-left { display: contents; }
+body.phone #fullplayer.lyrics-on .fp-art { display: none; }
+body.phone #fullplayer.lyrics-on .fp-title-row { display: none; }
+body.phone #fullplayer.lyrics-on .fp-lyrhead { display: flex; order: 0; align-items: center; gap: 12px; animation: fade .35s ease; }
+body.phone #fullplayer .fp-lyrhead .la { width: 56px; height: 56px; border-radius: 6px; overflow: hidden; flex: none; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+body.phone #fullplayer .fp-lyrhead .la img, body.phone #fullplayer .fp-lyrhead .la > * { width: 100%; height: 100%; object-fit: cover; }
+body.phone #fullplayer .fp-lyrhead .meta { flex: 1; min-width: 0; }
+body.phone #fullplayer .fp-lyrhead .fp-t { font-size: 17px; }
+body.phone #fullplayer .fp-lyrhead .fp-a { font-size: 15px; }
+body.phone #fullplayer .fp-lyrhead .cbtn { color: rgba(255,255,255,.88); width: 38px; height: 38px; }
+body.phone #fullplayer.lyrics-on .fp-right { order: 1; flex: 1; min-height: 0; margin: 6px -24px 0; padding: 0; background: none; border-radius: 0; max-height: none; animation: none; }
+body.phone #fullplayer.lyrics-on .fp-tabs { display: none; }
+body.phone #fullplayer.lyrics-on .fp-list.lyr-mode { height: 100%; max-height: none; padding: 0 22px 0 10px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+  mask-image: linear-gradient(180deg, transparent 0, #000 9%, #000 84%, transparent 100%); }
+body.phone #fullplayer.lyrics-on .fp-ctl { order: 2; margin-top: 4px; }
+body.phone #fullplayer.lyrics-on .fp-ctl .scrub-row { margin-top: 6px; }
+body.phone #fullplayer.lyrics-on .fp-btns { margin-top: 8px; }
+/* the moving colour background */
+body.phone #fullplayer.lyrics-on .fp-bg { display: block; inset: -25%; }
+body.phone #fullplayer.lyrics-on .fp-glow { opacity: .9; filter: saturate(1.35) brightness(.78); animation: fade .5s ease, lyrDrift 26s ease-in-out infinite alternate; will-change: transform; }
+body.phone #fullplayer.lyrics-on .fp-shade { background: linear-gradient(180deg, rgba(0,0,0,.25), rgba(0,0,0,.15) 40%, rgba(0,0,0,.45)); }
+@keyframes lyrDrift { 0% { transform: scale(1.1) rotate(0deg) translate(0, 0); } 50% { transform: scale(1.35) rotate(25deg) translate(4%, -3%); } 100% { transform: scale(1.2) rotate(-15deg) translate(-4%, 4%); } }
+/* lyric lines sized for the phone */
+body.phone .lyrics { padding: 6vh 0 52vh; }
+body.phone .lyrics p { font-size: 30px; line-height: 1.17; padding: 8px 12px; margin-bottom: 4px; }
+body.phone .lyrics p:hover { background: none; }
+body.phone .lyrics p:active { background: rgba(255,255,255,.08); }
+body.phone .lyr-plain p { font-size: 26px; }
+body.phone .lyr-dots { height: 30px; }
+body.phone .lyr-dots i { width: 11px; height: 11px; }
+/* the art morphs between big cover and small header (view transition) */
+body.phone #fullplayer:not(.lyrics-on) .fp-art { view-transition-name: fpart; }
+body.phone #fullplayer.lyrics-on .fp-lyrhead .la { view-transition-name: fpart; }
+::view-transition-group(fpart) { animation-duration: .45s; animation-timing-function: cubic-bezier(.32,.72,0,1); }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .3s; }
+/* handoff banner sits above the mini player and tab bar */
+body.phone #handoff { bottom: calc(var(--sb) + 136px); width: calc(100vw - 16px); max-width: none; }

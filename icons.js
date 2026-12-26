@@ -1,5 +1,6 @@
 // Amber — icon set (inline SVG, 24×24 grid)
 const P = {
+  lyrics: '<path d="M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7.2L7.4 21v-3.5H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.6 13.2c1.3-.3 2-1.2 2-2.6V8.9H8.3v2.2h1.2M13.6 13.2c1.3-.3 2-1.2 2-2.6V8.9h-2.3v2.2h1.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
   dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8.3" cy="8.3" r="1.45" fill="currentColor"/><circle cx="15.7" cy="8.3" r="1.45" fill="currentColor"/><circle cx="12" cy="12" r="1.45" fill="currentColor"/><circle cx="8.3" cy="15.7" r="1.45" fill="currentColor"/><circle cx="15.7" cy="15.7" r="1.45" fill="currentColor"/>',
   speed: '<path d="M4.2 17.5a8.5 8.5 0 1 1 15.6 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="m12 13.5 4.2-4.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="13.6" r="1.6" fill="currentColor"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',

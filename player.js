@@ -407,6 +407,14 @@ if ('mediaSession' in navigator) {
 }
 // Native bridge (Amber.app) calls these for media keys / Control Center
 window.amberRemote = { play, pause, toggle, next: () => next(), prev, seek };
+export const nowTime = () => cur()?.currentTime || 0;
+// pick up what was playing on your other device (its queue from that song on, at the same second)
+export function resumeFrom(s) {
+  const ids = (s.seq?.length ? s.seq : [s.current]).filter((id) => S.byId.has(id));
+  if (!ids.includes(s.current)) ids.unshift(s.current);
+  Object.assign(P, { seq: ids, order: ids.slice(), up: [], ctx: s.ctx || null, pos: ids.indexOf(s.current) });
+  load(s.current, { autoplay: true, at: s.time || 0 });
+}
 
 // ---------------------------------------------------------------- session persistence
 let sessT;

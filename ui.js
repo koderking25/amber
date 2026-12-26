@@ -451,3 +451,43 @@ export async function changeGenrePrompt(albumId) {
   await setAlbumGenre(albumId, g === (al.genre0 ?? al.genre) && al.genre0 != null ? 'original' : g);
   toast(`“${al.name}” is now ${g}`);
 }
+
+
+// ================================================================= the like animation
+// A little magic: the heart pops, a warm ring blooms out and sparkles scatter — all drawn in a layer
+// above the page with the Web Animations API, so it never jank-ifies scrolling or gets cut off.
+export function likeFx(btn, on) {
+  if (!btn) return;
+  btn.classList.remove('pop', 'unpop'); void btn.offsetWidth; btn.classList.add(on ? 'pop' : 'unpop');
+  setTimeout(() => btn.classList.remove('pop', 'unpop'), 700);
+  if (!on || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  try { navigator.vibrate?.(8); } catch {}
+  const r = btn.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const size = Math.max(24, Math.min(r.width, r.height));
+  const layer = document.createElement('div'); layer.className = 'fx-layer';
+  layer.style.cssText = `left:${cx}px;top:${cy}px`;
+  const ring = document.createElement('i'); ring.className = 'fx-ring'; layer.appendChild(ring);
+  ring.animate([{ transform: 'translate(-50%,-50%) scale(.2)', opacity: .9, borderWidth: '6px' }, { transform: 'translate(-50%,-50%) scale(1)', opacity: 0, borderWidth: '1px' }],
+    { duration: 520, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }).ready?.catch(() => {});
+  ring.style.width = ring.style.height = size * 2.6 + 'px';
+  const colors = ['#ffcf6b', '#ffb23f', '#ff8a5c', '#ff6fa3', '#fff3d6', '#ffd98a'];
+  const n = 12;
+  for (let k = 0; k < n; k++) {
+    const star = k % 3 === 0, p = document.createElement('i');
+    p.className = star ? 'fx-star' : 'fx-dot';
+    const col = colors[k % colors.length];
+    p.style.setProperty('--c', col);
+    const s = star ? 9 + Math.random() * 5 : 4 + Math.random() * 3.5;
+    p.style.width = p.style.height = s + 'px';
+    layer.appendChild(p);
+    const ang = (k / n) * Math.PI * 2 + (Math.random() - .5) * .5, dist = size * (1.05 + Math.random() * .75);
+    const x = Math.cos(ang) * dist, y = Math.sin(ang) * dist, rot = (Math.random() - .5) * 220;
+    p.animate([
+      { transform: 'translate(-50%,-50%) translate(0,0) scale(.2) rotate(0deg)', opacity: 0 },
+      { transform: `translate(-50%,-50%) translate(${x * .55}px,${y * .55}px) scale(1.15) rotate(${rot * .5}deg)`, opacity: 1, offset: .35 },
+      { transform: `translate(-50%,-50%) translate(${x}px,${y + 6}px) scale(.3) rotate(${rot}deg)`, opacity: 0 },
+    ], { duration: 640 + Math.random() * 240, delay: 40 + Math.random() * 60, easing: 'cubic-bezier(.15,.7,.3,1)', fill: 'both' });
+  }
+  document.body.appendChild(layer);
+  setTimeout(() => layer.remove(), 1100);
+}

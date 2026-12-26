@@ -123,9 +123,16 @@ async function fetchData(name, onProgress) {
 }
 
 // ------------------------------------------------------------------ library + state
-let LIB = null, libStats = null, pathOf = new Map(), notHere = [];
-const LOCAL_KEYS = ['recent', 'settings', 'session', 'positions', 'recentSearches', 'mixCache', 'mixGen', 'pins', 'skips'];
-const SHARED_KEYS = ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden'];
+let LIB = null, libStats = null, pathOf = new Map(), notHere = [], libRev = 0;
+function useLibrary(data) {
+  const p = new Map(); for (const t of data.tracks) { if (t.op) p.set(t.i, t.op); }
+  pathOf = p;
+  notHere = data.tracks.filter((t) => t.x).map((t) => t.i);
+  libStats = { ...(data.stats || {}), scannedAt: data.scannedAt, rev: ++libRev };
+  LIB = JSON.stringify(data);
+}
+const LOCAL_KEYS = ['recent', 'settings', 'session', 'positions', 'recentSearches', 'mixCache', 'mixGen', 'pins'];
+const SHARED_KEYS = ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden', 'skips'];
 const DEFAULTS = { likes: [], playlists: [], plays: {}, lastPlayed: {}, recent: [], pins: [], history: [], hidden: [], positions: {}, mixCache: null, settings: { crossfade: 0, shuffleMode: 'fresh' }, session: null };
 let mac = {};       // the Mac's published state
 let view = {};      // what the app currently holds (to work out what you changed)
@@ -142,6 +149,7 @@ function applyOps(s, ops) {
     else if (k === 'hide') { if (!s.hidden.includes(a)) s.hidden.push(a); }
     else if (k === 'unhide') s.hidden = s.hidden.filter((x) => x !== a);
     else if (k === 'hist') s.history.push(a);
+    else if (k === 'skip') { const o = (s.skips ||= {})[a] || [0, 0]; s.skips[a] = [Math.max(o[0], b || 1), Math.max(o[1], c || 0)]; }
   }
 }
 function mergedState() {
@@ -164,16 +172,18 @@ function diff(k, nv) {
     for (const p of nv || []) if (o.get(p.id) !== JSON.stringify(p)) ops.push(['pl', p]);
     const n = new Set((nv || []).map((p) => p.id));
     for (const id of o.keys()) if (!n.has(id)) ops.push(['pldel', id]);
+  } else if (k === 'skips') {
+    for (const [id, v] of Object.entries(nv || {})) { const o = (ov || {})[id]; if (!o || v[0] > o[0]) ops.push(['skip', id, v[0], v[1]]); }
   } else if (k === 'plays') {
     for (const [id, n] of Object.entries(nv || {})) { const d = n - ((ov || {})[id] || 0); if (d > 0) ops.push(['play', id, d, nv && view.lastPlayedNext?.[id]]); }
   }
   return ops;
 }
-let upT = null;
+let upT = null, lastSessSig = '';
 function queueOps(ops) {
   if (!ops.length) return;
   pending.cur.push(...ops); LS.set('pending', pending);
-  clearTimeout(upT); upT = setTimeout(uploadPending, 8000);
+  clearTimeout(upT); upT = setTimeout(uploadPending, 1500);
 }
 async function uploadPending() {
   if (!navigator.onLine) { clearTimeout(upT); upT = setTimeout(uploadPending, 60000); return; }
@@ -208,7 +218,17 @@ async function handleApi(url, init) {
   if (p === '/api/state' && method === 'PUT') {
     const ops = [];
     if (body.lastPlayed) view.lastPlayedNext = body.lastPlayed;
-    for (const k of ['likes', 'playlists', 'plays', 'hidden']) if (k in body) { ops.push(...diff(k, body[k])); view[k] = structuredClone(body[k]); }
+    for (const k of ['likes', 'playlists', 'plays', 'hidden', 'skips']) if (k in body) { ops.push(...diff(k, body[k])); view[k] = structuredClone(body[k]); }
+    // what's playing, so the Mac can offer to pick it up — sent when the song changes or you pause/play
+    const ss = body.session;
+    if (ss?.current) {
+      const sig = ss.current + (ss.playing ? 1 : 0);
+      if (sig !== lastSessSig) {
+        lastSessSig = sig;
+        const order = ss.order || ss.seq || [], i = Math.max(0, order.indexOf(ss.current));
+        ops.push(['session', { current: ss.current, time: ss.time || 0, playing: !!ss.playing, ctx: ss.ctx, seq: order.slice(i, i + 300), at: Date.now() }]);
+      }
+    }
     if ('lastPlayed' in body) view.lastPlayed = body.lastPlayed;
     for (const row of body.historyAppend || []) ops.push(['hist', row]);
     let lc = false; for (const k of LOCAL_KEYS) if (k in body) { local[k] = body[k]; lc = true; }
@@ -331,11 +351,12 @@ async function checkUpdates(announce = false) {
       const store = await import('./store.js');
       const s = mergedState();
       for (const k of SHARED_KEYS) { store.S.state[k] = s[k]; view[k] = structuredClone(s[k]); }
+      store.S.state.macSession = mac.macSession || null;
       store.S.likes = new Set(s.likes); store.S.hidden = new Set(s.hidden);
-      store.emit('likes'); store.emit('playlists'); store.emit('hidden');
+      store.emit('likes'); store.emit('playlists'); store.emit('hidden'); store.emit('handoff');
     }
     const lib = await refreshers.library?.();
-    if (lib) { refreshers.library = null; const ui = await import('./ui.js'); ui.toast?.('Your library was updated on your Mac — reopen Amber to see it'); }
+    if (lib) { useLibrary(await gunzipJSON(lib)); } // the app notices within a few seconds and refreshes in place
     else if (announce) { const ui = await import('./ui.js'); ui.toast?.(st ? 'Synced with your Mac' : 'Already up to date'); }
   } catch (e) {
     const ui = await import('./ui.js');
@@ -398,11 +419,7 @@ async function checkUpdates(announce = false) {
     loadingScreen('Opening your library…');
     const lib = await fetchData('library.json.gz', (p) => loadingScreen('Downloading your library — first time only', p));
     if (!lib.blob) return setupScreen(`Couldn’t find your library in OneDrive yet. Open Amber on your Mac (with OneDrive connected) and wait a minute while it publishes “${FOLDER}”.`);
-    const data = await gunzipJSON(lib.blob);
-    for (const t of data.tracks) { if (t.op) pathOf.set(t.i, t.op); }
-    notHere = data.tracks.filter((t) => t.x).map((t) => t.i);
-    libStats = { ...(data.stats || {}), scannedAt: data.scannedAt };
-    LIB = JSON.stringify(data);
+    useLibrary(await gunzipJSON(lib.blob));
     refreshers.library = lib.refresh;
     const st = await fetchData('state.json.gz').catch(() => ({ blob: null, refresh: async () => null }));
     await loadMacState(st.blob);
@@ -429,7 +446,7 @@ async function checkUpdates(announce = false) {
   pumpDownloads();
   uploadPending();
   setTimeout(() => checkUpdates(), 4000);
-  setInterval(() => { if (document.visibilityState === 'visible') checkUpdates(); }, 120000);
+  setInterval(() => { if (document.visibilityState === 'visible') checkUpdates(); }, 15000); // pick up changes from the Mac within ~15 s
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdates(); else uploadPending(); });
   addEventListener('online', () => { uploadPending(); pumpDownloads(); });
 })();
