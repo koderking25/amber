@@ -721,3 +721,5 @@ body:not(.phone) .fp-ctl { width: min(44vw, 56vh, 540px); }
 body:not(.phone) .fp-left { gap: 22px; }
 body:not(.phone) .fp-extra { margin-top: 12px; }
 body:not(.phone) .fp-vol { margin-top: 14px; }
+
+.fx-glow { border-radius: 50%; background: radial-gradient(circle, rgba(255,200,110,.75), rgba(255,140,90,.25) 45%, transparent 70%); }

@@ -153,12 +153,22 @@ let wdPos = -1, wdSince = 0;
 setInterval(() => {
   const d = cur();
   if (!P.playing || !P.current || d.paused || d.ended || fading || P.loopB != null) { wdPos = -1; wdSince = 0; return; }
-  if (d.currentTime !== wdPos) { wdPos = d.currentTime; wdSince = Date.now(); return; }
-  if (wdSince && Date.now() - wdSince > 6000 && d.currentTime < (P.duration || Infinity) - 2) {
+  if (d.currentTime !== wdPos) { if (wdId !== P.current) { wdId = P.current; wdTries = 0; } wdPos = d.currentTime; wdSince = Date.now(); return; }
+  const wait = 8000 * (1 + wdTries);
+  if (wdSince && Date.now() - wdSince > wait && d.currentTime < (P.duration || Infinity) - 2) {
     wdSince = Date.now();
-    load(P.current, { at: d.currentTime });
+    // still downloading (slow connection)? let it finish instead of starting the download over
+    if (d.networkState === 2 /* LOADING */ && wdTries === 0) { wdTries++; return; }
+    if (wdTries >= 3 || wdId !== P.current) { if (wdId !== P.current) { wdId = P.current; wdTries = 0; } if (wdTries >= 3) return; }
+    wdTries++;
+    // light resume: same song, same spot, without counting it as a new play
+    const at = d.currentTime, u = srcFor(P.current);
+    d.src = u + (u.includes('?') ? '&' : '?') + 'w=' + Date.now();
+    d.addEventListener('loadedmetadata', () => { try { d.currentTime = at; } catch {} d.play().catch(() => {}); }, { once: true });
+    d.load();
   }
 }, 1000);
+let wdTries = 0, wdId = null;
 
 function upcoming(n = 50) {
   const out = [...P.up.map((x) => ({ id: x, user: true }))];
@@ -412,8 +422,12 @@ export const nowTime = () => cur()?.currentTime || 0;
 export function resumeFrom(s) {
   const ids = (s.seq?.length ? s.seq : [s.current]).filter((id) => S.byId.has(id));
   if (!ids.includes(s.current)) ids.unshift(s.current);
-  Object.assign(P, { seq: ids, order: ids.slice(), up: [], ctx: s.ctx || null, pos: ids.indexOf(s.current) });
-  load(s.current, { autoplay: true, at: s.time || 0 });
+  Object.assign(P, { seq: ids, order: ids.slice(), up: (s.up || []).filter((id) => S.byId.has(id)), ctx: s.ctx || null, pos: ids.indexOf(s.current), shuffle: !!s.shuffle });
+  // if it was still playing over there, it has moved on since — start where it would be now
+  const du = S.byId.get(s.current)?.du || 0;
+  let at = (s.time || 0) + (s.playing ? Math.max(0, (Date.now() - (s.at || Date.now())) / 1000) : 0);
+  if (du && at > du - 5) at = Math.max(0, du - 5);
+  load(s.current, { autoplay: true, at });
 }
 
 // ---------------------------------------------------------------- session persistence

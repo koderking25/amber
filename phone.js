@@ -119,7 +119,7 @@ async function fetchData(name, onProgress) {
     return blob;
   };
   if (have) return { blob: await have.blob(), refresh: fresh };
-  const blob = await fresh(); return { blob, refresh: async () => null };
+  const blob = await fresh(); return { blob, refresh: fresh };
 }
 
 // ------------------------------------------------------------------ library + state
@@ -226,7 +226,12 @@ async function handleApi(url, init) {
       if (sig !== lastSessSig) {
         lastSessSig = sig;
         const order = ss.order || ss.seq || [], i = Math.max(0, order.indexOf(ss.current));
-        ops.push(['session', { current: ss.current, time: ss.time || 0, playing: !!ss.playing, ctx: ss.ctx, seq: order.slice(i, i + 300), at: Date.now() }]);
+        // only the newest "now playing" matters: drop any older one that hasn't been sent yet
+        pending.cur = pending.cur.filter((o) => o[0] !== 'session');
+        for (const b of pending.batches) b.ops = b.ops.filter((o) => o[0] !== 'session');
+        pending.batches = pending.batches.filter((b) => b.ops.length);
+        const seq = ss.seq || order, at = Math.max(0, seq.indexOf(ss.current));
+        ops.push(['session', { current: ss.current, time: ss.time || 0, playing: !!ss.playing, ctx: ss.ctx, seq: seq.slice(at, at + 60), up: (ss.up || []).slice(0, 30), shuffle: !!ss.shuffle, at: Date.now() }]);
       }
     }
     if ('lastPlayed' in body) view.lastPlayed = body.lastPlayed;
@@ -350,10 +355,14 @@ async function checkUpdates(announce = false) {
       await loadMacState(st);
       const store = await import('./store.js');
       const s = mergedState();
+      const changed = SHARED_KEYS.filter((k) => JSON.stringify(store.S.state[k]) !== JSON.stringify(s[k]));
       for (const k of SHARED_KEYS) { store.S.state[k] = s[k]; view[k] = structuredClone(s[k]); }
       store.S.state.macSession = mac.macSession || null;
       store.S.likes = new Set(s.likes); store.S.hidden = new Set(s.hidden);
-      store.emit('likes'); store.emit('playlists'); store.emit('hidden'); store.emit('handoff');
+      if (changed.includes('likes')) store.emit('likes');
+      if (changed.includes('playlists')) store.emit('playlists');
+      if (changed.includes('hidden')) store.emit('hidden');
+      store.emit('handoff');
     }
     const lib = await refreshers.library?.();
     if (lib) { useLibrary(await gunzipJSON(lib)); } // the app notices within a few seconds and refreshes in place
@@ -421,7 +430,7 @@ async function checkUpdates(announce = false) {
     if (!lib.blob) return setupScreen(`Couldn’t find your library in OneDrive yet. Open Amber on your Mac (with OneDrive connected) and wait a minute while it publishes “${FOLDER}”.`);
     useLibrary(await gunzipJSON(lib.blob));
     refreshers.library = lib.refresh;
-    const st = await fetchData('state.json.gz').catch(() => ({ blob: null, refresh: async () => null }));
+    const st = await fetchData('state.json.gz').catch(() => ({ blob: null, refresh: () => fetchData('state.json.gz').then((x) => x.blob).catch(() => null) }));
     await loadMacState(st.blob);
     refreshers.state = st.refresh;
   } catch (e) {

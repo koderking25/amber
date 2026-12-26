@@ -318,7 +318,9 @@ function renderFull() {
   const inner = $('#fullplayer .fp-inner'), list = $('#fullplayer .fp-list');
   if (inner) inner.scrollTop = keep.inner; if (list) list.scrollTop = keep.list;
   if (isPhone()) {
-    fillCards(t); prevFor(t);
+    // while Now Playing slides up, keep the page light; the cards arrive once the movement is done
+    if (fpLight) setTimeout(() => { if (fpOpen && !$('#fullplayer .fp-cards').childElementCount) fillCards(S.byId.get(P.current)); }, 560); else fillCards(t);
+    prevFor(t);
     // the header gets the cover's colour behind it once you scroll down to the cards
     const top = $('#fullplayer .fp-top');
     inner?.addEventListener('scroll', () => { const on = inner.scrollTop > 24; if (top && top.classList.contains('solid') !== on) top.classList.toggle('solid', on); }, { passive: true });
@@ -349,6 +351,7 @@ function updateFull() {
   }
   const heart = $('.fp-title-row [data-like]', fp);
   if (heart) { const on = S.likes.has(t.i); heart.dataset.like = t.i; heart.classList.toggle('on', on); heart.innerHTML = icon(on ? 'heartFill' : 'heart', 26); }
+  lyr = null;
   syncFullButtons(); updateTime();
   if (isPhone()) { const top = $('.fp-top', fp); if (top) top.innerHTML = fpTopHtml(); prevFor(t); const lh = $('.fp-lyrhead', fp); if (lh) { $('.la', lh).innerHTML = t.img ? `<img src="art/${t.img}_s.jpg" alt="">` : albumArt(al, true); $('.meta', lh).innerHTML = `<div class="fp-t">${esc(t.t)}</div><div class="fp-a">${esc(t.a)}</div>`; const h = $('[data-like]', lh); if (h) { const on = S.likes.has(t.i); h.dataset.like = t.i; h.classList.toggle('on', on); h.innerHTML = icon(on ? 'heartFill' : 'heart', 24); } } }
   clearTimeout(fpFill); fpFill = setTimeout(() => { if (isPhone() && fpOpen) fillCards(S.byId.get(P.current)); const l = $('#fullplayer .fp-list'); if (fpOpen && l) { l.innerHTML = fpPanel(S.byId.get(P.current)); l.classList.toggle('lyr-mode', fpTab === 'lyrics'); } }, 380);
@@ -415,11 +418,11 @@ async function fillLyrics(t) {
   else el.innerHTML = `<div class="lyr-msg">${r.instrumental ? `<b>Instrumental</b>Nothing to sing along to — just enjoy the music.` : r.offline ? `<b>You're offline</b>Lyrics need an internet connection the first time you open them.` : `<b>No lyrics yet</b>We couldn't find lyrics for this song.`}</div>`;
 }
 function lyrLoop() {
-  cancelAnimationFrame(lyrRaf);
+  cancelAnimationFrame(lyrRaf); clearTimeout(lyrRaf);
   const tick = () => {
     if (!lyr || !fpOpen || fpTab !== 'lyrics') return;
-    syncLyrics();
-    lyrRaf = requestAnimationFrame(tick);
+    if (P.playing) syncLyrics();
+    lyrRaf = P.playing ? requestAnimationFrame(tick) : setTimeout(() => requestAnimationFrame(tick), 250);
   };
   lyrRaf = requestAnimationFrame(tick);
 }
@@ -456,8 +459,10 @@ function syncLyrics(jump = false) {
   const from = Math.max(0, i - 6), to = Math.min(ps.length, i + 14);
   for (let k = from; k < to; k++) {
     const p = ps[k]; if (!p || p.tagName !== 'P') continue;
-    p.getAnimations?.().forEach((x) => x.id === 'wave' && x.cancel());
-    const a = p.animate([{ transform: `translateY(${delta}px)` }, { transform: 'translateY(0)' }], { duration: 820, delay: Math.max(0, k - i + 1) * 42, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' });
+    // if it was still gliding from the last line change, start from where it is right now (no jump)
+    let carry = 0;
+    for (const x of p.getAnimations?.() || []) if (x.id === 'wave') { const m = new DOMMatrixReadOnly(getComputedStyle(p).transform); carry = m.m42 || 0; x.cancel(); }
+    const a = p.animate([{ transform: `translateY(${delta + carry}px)` }, { transform: 'translateY(0)' }], { duration: 820, delay: Math.max(0, k - i + 1) * 42, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' });
     a.id = 'wave';
   }
 }
@@ -544,10 +549,11 @@ function fillCards(t) {
 // the synced line under the cover and the scrolling lyrics card
 let pv = null;
 function prevFor(t) {
-  const ll = $('#fullplayer .fp-lyrline'); if (ll) { ll.hidden = true; ll.innerHTML = ''; }
+  const ll = $('#fullplayer .fp-lyrline'); if (ll && ll.hidden) ll.innerHTML = '';
   pv = { id: t.i, lines: null, idx: -2, card: null, cardIdx: -2 };
   getLyrics(t).then((res) => {
-    if (pv?.id !== t.i || !res.synced) return;
+    if (pv?.id !== t.i) return;
+    if (!res.synced) { const l2 = $('#fullplayer .fp-lyrline'); if (l2 && !l2.hidden) { l2.classList.remove('show'); setTimeout(() => { if (!l2.classList.contains('show')) { l2.hidden = true; l2.innerHTML = ''; } }, 360); } return; }
     pv.lines = parseLrc(res.synced).filter((l) => l.text);
     tickPreview();
   });
@@ -560,8 +566,8 @@ function tickPreview() {
   if (ll && i !== pv.idx) {
     pv.idx = i;
     const a = pv.lines[i], b = pv.lines[i + 1];
-    if (!a && !b) ll.hidden = true;
-    else { ll.hidden = false; ll.innerHTML = `<span class="cur">${a ? esc(a.text) : '♪'}</span>${b ? `<span class="nx">${esc(b.text)}</span>` : ''}`; ll.classList.remove('roll'); void ll.offsetWidth; ll.classList.add('roll'); }
+    if (!a && !b) { ll.classList.remove('show'); setTimeout(() => { if (!ll.classList.contains('show')) ll.hidden = true; }, 360); }
+    else { if (ll.hidden) { ll.hidden = false; void ll.offsetWidth; } ll.classList.add('show'); ll.innerHTML = `<span class="cur">${a ? esc(a.text) : '♪'}</span>${b ? `<span class="nx">${esc(b.text)}</span>` : ''}`; ll.classList.remove('roll'); void ll.offsetWidth; ll.classList.add('roll'); }
   }
   const c = pv.card;
   if (c?.isConnected && c.dataset.synced && i !== pv.cardIdx) {
@@ -569,7 +575,7 @@ function tickPreview() {
     const ps = $('.npl-lines', c).children;
     for (let k = 0; k < ps.length; k++) ps[k].className = k < i ? 'sung' : k === i ? 'on' : '';
     const target = ps[Math.max(0, i - 1)];
-    if (target) $('.npl-lines', c).style.transform = `translateY(${-(i > 0 ? target.offsetTop : 0)}px)`;
+    if (target) $('.npl-lines', c).style.transform = `translateY(${-(i > 0 ? target.offsetTop - ps[0].offsetTop : 0)}px)`;
   }
 }
 
@@ -607,7 +613,10 @@ onPlayer((w) => {
     document.title = P.current && P.playing ? `${S.byId.get(P.current)?.t} • ${S.byId.get(P.current)?.a}` : 'Amber';
     renderSidebarPlaying();
   }
-  if (w === 'queue' && fpOpen && fpTab === 'next' && !fpLight) { const l = $('.fp-list'); if (l) l.innerHTML = queueBody(); }
+  if (w === 'queue' && fpOpen && fpTab === 'next' && !fpLight) {
+    if (isPhone()) { const c = $('#fullplayer .np-queue'), b = c && $('.npq-body', c); if (b) b.innerHTML = c.classList.contains('open') ? queueBody() : npNext(); }
+    else { const l = $('.fp-list'); if (l) l.innerHTML = queueBody(); }
+  }
   if (w === 'volume' && fpOpen) { const b = $('#fp-vol'); if (b && !dragging) { const v = P.muted ? 0 : P.volume; $('.fill', b).style.width = v * 100 + '%'; $('.knob', b).style.left = v * 100 + '%'; } }
 });
 function renderSidebarPlaying() {
@@ -669,7 +678,7 @@ document.addEventListener('click', async (e) => {
     toast(ps === 'none' ? `Downloading ${ids.length} song${ids.length === 1 ? '' : 's'} to this Mac` : 'Removed from downloads');
     return;
   }
-  if ((x = a('[data-like]'))) { e.stopPropagation(); const on = toggleLike(x.dataset.like); likeFx(x, on); if (!document.body.classList.contains('phone')) toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); return; }
+  if ((x = a('[data-like]'))) { e.stopPropagation(); const rect = x.getBoundingClientRect(); const on = toggleLike(x.dataset.like); likeFx(x, on, rect); if (!document.body.classList.contains('phone')) toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); return; }
   if ((x = a('[data-rowplay]'))) {
     const row = x.closest('.trow'); const l = lists.get(row.dataset.list);
     if (P.current === row.dataset.id) return toggle();
@@ -878,7 +887,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowUp' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); setVolume(P.volume + 0.08); }
   else if (e.key === 'ArrowDown' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); setVolume(P.volume - 0.08); }
   else if (e.key === '/') { e.preventDefault(); $('#search-input').focus(); }
-  else if (e.key.toLowerCase() === 'l' && P.current) { const on = toggleLike(P.current); likeFx($(`#fullplayer [data-like="${P.current}"]`) || $(`#player [data-like="${P.current}"]`), on); toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); }
+  else if (e.key.toLowerCase() === 'l' && P.current) { const on = toggleLike(P.current); likeFx($$(`#fullplayer [data-like="${P.current}"], #player [data-like="${P.current}"]`).find((b) => b.getBoundingClientRect().width > 0), on); toast(on ? 'Added to Liked Songs' : 'Removed from Liked Songs'); }
   else if (e.key.toLowerCase() === 'q') { queueOpen = !queueOpen; renderQueue(); renderPlayer(); }
   else if (e.key.toLowerCase() === 'f') fpOpen ? closeFull() : openFull();
   else if (e.key.toLowerCase() === 'g') $('[data-surprise]')?.click();

@@ -419,7 +419,7 @@ body.phone #fullplayer .fp-inner { padding-top: calc(var(--st) + 60px); }
 /* the cover: full width less 24 on each side, small corners, soft shadow tinted by its own colour */
 body.phone #fullplayer .fp-art, body.phone #fullplayer .fp-art.paused { margin-top: 18px; border-radius: 8px; box-shadow: 0 14px 40px color-mix(in srgb, var(--mini, #000) 55%, rgba(0,0,0,.55)); }
 /* live lyric line under the cover (Spotify 2026), with Amber's warm glow */
-body.phone #fullplayer .fp-lyrline { display: block; text-align: left; margin: 18px 0 -8px; padding: 0; min-height: 50px; font: 800 18px/1.3 var(--font-display); letter-spacing: -.01em; color: #fff; background: none; }
+body.phone #fullplayer .fp-lyrline { display: block; text-align: left; margin: 0; padding: 0; max-height: 0; opacity: 0; overflow: hidden; transition: max-height .4s cubic-bezier(.32,.72,0,1), margin .4s cubic-bezier(.32,.72,0,1), opacity .3s ease; font: 800 18px/1.3 var(--font-display); letter-spacing: -.01em; color: #fff; background: none; }
 body.phone #fullplayer .fp-lyrline[hidden] { display: none; }
 body.phone #fullplayer .fp-lyrline span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.phone #fullplayer .fp-lyrline .cur { text-shadow: 0 0 18px rgba(255,190,110,.45); }
@@ -491,3 +491,16 @@ body.phone #fullplayer .fp-top { transition: background-color .25s ease, box-sha
 body.phone #fullplayer .fp-top.solid { top: 0; height: calc(var(--st) + 52px); padding-top: var(--st); background-color: color-mix(in srgb, var(--mini, #333) 62%, #000); box-shadow: 0 6px 18px rgba(0,0,0,.25); }
 body.phone .npl-win { mask-image: linear-gradient(180deg, transparent 0, #000 14px, #000 72%, transparent); padding-top: 4px; }
 body.phone #fullplayer.lyrics-on .fp-top [data-fpmenu] { visibility: hidden; }
+
+body.phone #fullplayer .fp-lyrline.show { max-height: 64px; margin: 18px 0 -8px; opacity: 1; }
+/* smoother on the phone: no re-blurring while lines move, lighter blur, no filter on the moving background */
+body.phone .lyrics p { transition: color .45s ease, opacity .45s ease; }
+body.phone .lyrics p[data-d="1"] { --blur: .5px; } body.phone .lyrics p[data-d="2"] { --blur: .9px; } body.phone .lyrics p[data-d="3"], body.phone .lyrics p[data-d="4"] { --blur: 1.3px; }
+body.phone #fullplayer.lyrics-on .fp-glow { filter: none; opacity: .75; }
+body.phone #fullplayer.lyrics-on .fp-shade { background: linear-gradient(180deg, rgba(0,0,0,.38), rgba(0,0,0,.28) 40%, rgba(0,0,0,.55)); }
+/* cards fade up gently when they arrive */
+body.phone #fullplayer .np-card { animation: npIn .45s cubic-bezier(.2,.8,.2,1) backwards; }
+body.phone #fullplayer .np-card:nth-child(2) { animation-delay: .04s; } body.phone #fullplayer .np-card:nth-child(3) { animation-delay: .08s; } body.phone #fullplayer .np-card:nth-child(4) { animation-delay: .12s; }
+@keyframes npIn { from { opacity: 0; transform: translateY(14px); } }
+/* nothing in Now Playing should catch iOS's grey tap flash */
+body.phone #fullplayer * { -webkit-tap-highlight-color: transparent; }

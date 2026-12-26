@@ -456,38 +456,50 @@ export async function changeGenrePrompt(albumId) {
 // ================================================================= the like animation
 // A little magic: the heart pops, a warm ring blooms out and sparkles scatter — all drawn in a layer
 // above the page with the Web Animations API, so it never jank-ifies scrolling or gets cut off.
-export function likeFx(btn, on) {
-  if (!btn) return;
-  btn.classList.remove('pop', 'unpop'); void btn.offsetWidth; btn.classList.add(on ? 'pop' : 'unpop');
-  setTimeout(() => btn.classList.remove('pop', 'unpop'), 700);
-  if (!on || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  try { navigator.vibrate?.(8); } catch {}
-  const r = btn.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-  const size = Math.max(24, Math.min(r.width, r.height));
+export function likeFx(btn, on, rect) {
+  // the tapped button may have just been redrawn (player bar, Now Playing), so find the live one by id at the same spot
+  const id = btn?.dataset?.like; rect ||= btn?.getBoundingClientRect();
+  if (id && (!btn.isConnected)) {
+    let best = null, bd = 1e9;
+    for (const b of document.querySelectorAll(`[data-like="${CSS.escape(id)}"]`)) { const r = b.getBoundingClientRect(); if (!r.width) continue; const dd = Math.hypot(r.left - rect.left, r.top - rect.top); if (dd < bd) { bd = dd; best = b; } }
+    if (best) { btn = best; rect = best.getBoundingClientRect(); }
+  }
+  if (!rect || !rect.width) return;
+  if (btn?.isConnected) { btn.classList.remove('pop', 'unpop'); void btn.offsetWidth; btn.classList.add(on ? 'pop' : 'unpop'); setTimeout(() => btn.classList.remove('pop', 'unpop'), 800); }
+  if (!on) return;
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  try { navigator.vibrate?.(10); } catch {}
+  const r = rect, cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const size = Math.max(26, Math.min(r.width, r.height));
   const layer = document.createElement('div'); layer.className = 'fx-layer';
   layer.style.cssText = `left:${cx}px;top:${cy}px`;
-  const ring = document.createElement('i'); ring.className = 'fx-ring'; layer.appendChild(ring);
-  ring.animate([{ transform: 'translate(-50%,-50%) scale(.2)', opacity: .9, borderWidth: '6px' }, { transform: 'translate(-50%,-50%) scale(1)', opacity: 0, borderWidth: '1px' }],
-    { duration: 520, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }).ready?.catch(() => {});
-  ring.style.width = ring.style.height = size * 2.6 + 'px';
-  const colors = ['#ffcf6b', '#ffb23f', '#ff8a5c', '#ff6fa3', '#fff3d6', '#ffd98a'];
-  const n = 12;
+  // a warm flash right behind the heart
+  const glow = document.createElement('i'); glow.className = 'fx-glow'; glow.style.width = glow.style.height = size * 2.2 + 'px'; layer.appendChild(glow);
+  glow.animate([{ transform: 'translate(-50%,-50%) scale(.3)', opacity: 0 }, { transform: 'translate(-50%,-50%) scale(1)', opacity: .9, offset: .25 }, { transform: 'translate(-50%,-50%) scale(1.3)', opacity: 0 }], { duration: 700, easing: 'ease-out', fill: 'forwards' });
+  // two rings blooming outward
+  for (const [k, d] of [[2.8, 0], [4, 90]]) {
+    const ring = document.createElement('i'); ring.className = 'fx-ring'; ring.style.width = ring.style.height = size * k + 'px'; layer.appendChild(ring);
+    ring.animate([{ transform: 'translate(-50%,-50%) scale(.15)', opacity: 1 }, { transform: 'translate(-50%,-50%) scale(1)', opacity: 0 }], { duration: 650, delay: d, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' });
+  }
+  const colors = ['#ffd36b', '#ffb23f', '#ff8a5c', '#ff6fa3', '#fff6e0', '#ffe08f', '#ffc9e0'];
+  const n = calm ? 8 : 18;
   for (let k = 0; k < n; k++) {
-    const star = k % 3 === 0, p = document.createElement('i');
+    const star = k % 3 !== 1, p = document.createElement('i');
     p.className = star ? 'fx-star' : 'fx-dot';
     const col = colors[k % colors.length];
     p.style.setProperty('--c', col);
-    const s = star ? 9 + Math.random() * 5 : 4 + Math.random() * 3.5;
-    p.style.width = p.style.height = s + 'px';
+    const sz = star ? 11 + Math.random() * 9 : 5 + Math.random() * 4;
+    p.style.width = p.style.height = sz + 'px';
     layer.appendChild(p);
-    const ang = (k / n) * Math.PI * 2 + (Math.random() - .5) * .5, dist = size * (1.05 + Math.random() * .75);
-    const x = Math.cos(ang) * dist, y = Math.sin(ang) * dist, rot = (Math.random() - .5) * 220;
+    const ang = (k / n) * Math.PI * 2 + (Math.random() - .5) * .6, dist = size * (1.5 + Math.random() * 1.4);
+    const x = Math.cos(ang) * dist, y = Math.sin(ang) * dist, rot = (Math.random() - .5) * 300;
     p.animate([
-      { transform: 'translate(-50%,-50%) translate(0,0) scale(.2) rotate(0deg)', opacity: 0 },
-      { transform: `translate(-50%,-50%) translate(${x * .55}px,${y * .55}px) scale(1.15) rotate(${rot * .5}deg)`, opacity: 1, offset: .35 },
-      { transform: `translate(-50%,-50%) translate(${x}px,${y + 6}px) scale(.3) rotate(${rot}deg)`, opacity: 0 },
-    ], { duration: 640 + Math.random() * 240, delay: 40 + Math.random() * 60, easing: 'cubic-bezier(.15,.7,.3,1)', fill: 'both' });
+      { transform: 'translate(-50%,-50%) translate(0,0) scale(.1) rotate(0deg)', opacity: 0 },
+      { transform: `translate(-50%,-50%) translate(${x * .6}px,${y * .6}px) scale(1.2) rotate(${rot * .5}deg)`, opacity: 1, offset: .3 },
+      { transform: `translate(-50%,-50%) translate(${x * .9}px,${y * .9 - 2}px) scale(1) rotate(${rot * .8}deg)`, opacity: 1, offset: .6 },
+      { transform: `translate(-50%,-50%) translate(${x}px,${y + 10}px) scale(.2) rotate(${rot}deg)`, opacity: 0 },
+    ], { duration: 900 + Math.random() * 350, delay: 30 + Math.random() * 90, easing: 'cubic-bezier(.12,.7,.3,1)', fill: 'both' });
   }
   document.body.appendChild(layer);
-  setTimeout(() => layer.remove(), 1100);
+  setTimeout(() => layer.remove(), 1600);
 }
