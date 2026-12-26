@@ -608,3 +608,7 @@ input[type=range].slider::-webkit-slider-thumb { -webkit-appearance: none; width
 #fullplayer .fp-art.art-in { animation: artIn .34s cubic-bezier(.2,.8,.2,1); }
 .eq i { height: 100% !important; transform-origin: 50% 100%; animation-name: eqS !important; }
 @keyframes eqS { 0%, 100% { transform: scaleY(.2); } 50% { transform: scaleY(1); } }
+
+.fp-art { position: relative; }
+.fp-art img.hi { position: absolute; inset: 0; opacity: 0; transition: opacity .25s ease; }
+.fp-art img.hi.ok { opacity: 1; }

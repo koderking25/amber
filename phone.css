@@ -177,8 +177,8 @@ body.phone button:active, body.phone .act-btn:active, body.phone .cbtn:active { 
 body.phone .play-fab:active { transform: scale(.94); }
 
 /* ---------------------------------------------------------------- Now Playing: slides up, background from the cover */
-body.phone #fullplayer { animation: fpUp .42s var(--ios); background: color-mix(in srgb, var(--mini, #3a3a3a) 70%, #000); will-change: transform; }
-body.phone #fullplayer.closing { animation: fpDown .3s cubic-bezier(.4, 0, 1, 1) forwards; }
+body.phone #fullplayer { animation: fpUp .52s cubic-bezier(.32,.72,0,1); contain: layout paint style; backface-visibility: hidden; background: color-mix(in srgb, var(--mini, #3a3a3a) 70%, #000); will-change: transform; }
+body.phone #fullplayer.closing { animation: fpDown .38s cubic-bezier(.32,.72,0,1) forwards; pointer-events: none; }
 @keyframes fpUp { from { transform: translate3d(0, 100%, 0); } to { transform: translate3d(0, 0, 0); } }
 @keyframes fpDown { to { transform: translate3d(0, 100%, 0); } }
 body.phone #fullplayer .fp-bg { inset: -10%; }
@@ -297,3 +297,19 @@ body.phone #fullplayer { inset: 0 0 auto 0; height: var(--app-h, 100%); }
 body.phone > .menu { bottom: calc(-1 * var(--app-gap, 0px)) !important; }
 body.phone:has(> .menu)::after { bottom: calc(-1 * var(--app-gap, 0px)); }
 body.phone #toasts { bottom: calc(var(--tab-h) + var(--player-h) + 26px + var(--sb) - var(--app-gap, 0px)); }
+
+/* ---- Now Playing motion (iOS sheet curve) ---- */
+/* the controls and Up Next settle in just after the sheet, like Apple Music */
+@keyframes fpRise { from { opacity: 0; transform: translate3d(0, 18px, 0); } to { opacity: 1; transform: none; } }
+body.phone #fullplayer.opening .fp-ctl { animation: fpRise .5s .08s cubic-bezier(.32,.72,0,1) backwards; }
+body.phone #fullplayer.opening .fp-right { animation: fpRise .5s .16s cubic-bezier(.32,.72,0,1) backwards; }
+body.phone #fullplayer.opening .fp-art:not(.art-in) { animation: fpRise .55s cubic-bezier(.32,.72,0,1) backwards; }
+/* the page behind dims as the sheet comes up */
+body.phone::before { content: ""; position: fixed; inset: 0 0 calc(-1 * var(--app-gap, 0px)); z-index: 99; background: #000; opacity: 0; pointer-events: none; transition: opacity .45s cubic-bezier(.32,.72,0,1); }
+body.phone.fp-on::before { opacity: var(--fpdim, .55); }
+body.phone.fp-drag::before { transition: none; }
+/* no frosted-glass blurs on the phone: they're the most expensive thing to draw while scrolling */
+body.phone *, body.phone *::before, body.phone *::after { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+/* pictures fade in instead of popping */
+body.phone #view img { opacity: 0; transition: opacity .22s ease; }
+body.phone #view img.ld { opacity: 1; }

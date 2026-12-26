@@ -253,12 +253,16 @@ function queueBody() {
 let fpOpen = false, fpTab = 'next', fpShown = null;
 function openFull() {
   if (!P.current) return;
-  fpOpen = true; const el = $('#fullplayer'); el.hidden = false; el.classList.remove('closing'); renderFull();
+  // draw only what's visible during the slide-up; the long Up Next list fills in once it has finished
+  fpOpen = true; fpLight = true; const el = $('#fullplayer'); el.classList.remove('closing'); el.classList.add('opening'); renderFull(); el.hidden = false;
+  setTimeout(() => el.classList.remove('opening'), 700);
+  clearTimeout(fpFill); fpFill = setTimeout(() => { fpLight = false; const l = $('#fullplayer .fp-list'); if (fpOpen && l) l.innerHTML = fpTab === 'next' ? queueBody() : fpInfo(S.byId.get(P.current)); }, 520);
 }
+let fpLight = false, fpFill = 0;
 function closeFull() {
   if (!fpOpen) return;
-  fpOpen = false; fpShown = null; const el = $('#fullplayer'); el.classList.add('closing');
-  setTimeout(() => { if (!fpOpen) { el.hidden = true; el.innerHTML = ''; } }, 330);
+  fpOpen = false; fpShown = null; clearTimeout(fpFill); const el = $('#fullplayer'); el.classList.add('closing');
+  setTimeout(() => { if (!fpOpen) { el.hidden = true; el.innerHTML = ''; el.classList.remove('closing'); } }, 420);
 }
 function renderFull() {
   if (!fpOpen) return;
@@ -273,7 +277,7 @@ function renderFull() {
     <button class="fp-close" data-closefull title="Close (Esc)">${icon('chevronDown', 22)}</button>
     <div class="fp-inner">
       <div class="fp-left">
-        <div class="fp-art${P.playing ? '' : ' paused'}" id="fp-art">${albumArt(al)}</div>
+        <div class="fp-art${P.playing ? '' : ' paused'}" id="fp-art">${al?.art ? `<img class="lo" src="art/${al.id}_s.jpg" alt=""><img class="hi" src="art/${al.id}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al)}</div>
         <div class="fp-ctl">
           <div class="fp-title-row"><div class="meta"><div class="fp-t">${esc(t.t)}</div><div class="fp-a"><a href="#/artist/${encodeURIComponent(t.ak)}" data-closefull>${esc(t.a)}</a> — <a href="#/album/${t.al}" data-closefull>${esc(al?.name || '')}</a></div></div>
             <button class="cbtn heart${S.likes.has(t.i) ? ' on' : ''}" data-like="${t.i}" style="color:rgba(255,255,255,.85)">${icon(S.likes.has(t.i) ? 'heartFill' : 'heart', 26)}</button>
@@ -292,7 +296,7 @@ function renderFull() {
       </div>
       <div class="fp-right">
         <div class="fp-tabs"><button class="${fpTab === 'next' ? 'on' : ''}" data-fptab="next">Up Next</button><button class="${fpTab === 'info' ? 'on' : ''}" data-fptab="info">About</button></div>
-        <div class="fp-list">${fpTab === 'next' ? queueBody() : fpInfo(t)}</div>
+        <div class="fp-list">${fpLight ? '' : fpTab === 'next' ? queueBody() : fpInfo(t)}</div>
       </div>
     </div>`;
   const inner = $('#fullplayer .fp-inner'), list = $('#fullplayer .fp-list');
@@ -354,7 +358,7 @@ onPlayer((w) => {
     document.title = P.current && P.playing ? `${S.byId.get(P.current)?.t} • ${S.byId.get(P.current)?.a}` : 'Amber';
     renderSidebarPlaying();
   }
-  if (w === 'queue' && fpOpen && fpTab === 'next') { const l = $('.fp-list'); if (l) l.innerHTML = queueBody(); }
+  if (w === 'queue' && fpOpen && fpTab === 'next' && !fpLight) { const l = $('.fp-list'); if (l) l.innerHTML = queueBody(); }
   if (w === 'volume' && fpOpen) { const b = $('#fp-vol'); if (b && !dragging) { const v = P.muted ? 0 : P.volume; $('.fill', b).style.width = v * 100 + '%'; $('.knob', b).style.left = v * 100 + '%'; } }
 });
 function renderSidebarPlaying() {

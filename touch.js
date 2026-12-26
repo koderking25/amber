@@ -132,18 +132,25 @@ document.addEventListener('touchstart', (e) => {
     s.dy = e.touches[0].clientY - s.y;
     if (s.dy > 0 && s.dy > Math.abs(e.touches[0].clientX - s.x)) {
       e.cancelable && e.preventDefault();
-      s.fp.style.transition = 'none'; s.fp.style.transform = `translateY(${s.dy}px)`;
+      s.fp.style.transition = 'none'; s.fp.style.animation = 'none'; s.fp.style.transform = `translate3d(0, ${s.dy}px, 0)`;
       s.fp.style.borderRadius = `${Math.min(s.dy / 4, 28)}px`;
+      document.body.classList.add('fp-drag'); document.body.style.setProperty('--fpdim', String(.55 * Math.max(0, 1 - s.dy / innerHeight)));
     }
   }, { passive: false });
   document.addEventListener('touchend', () => {
     if (!s) return; const { fp, dy, t0 } = s; s = null;
-    const fast = dy > 40 && dy / (Date.now() - t0) > 0.6;
-    if (dy > 140 || fast) {
+    document.body.classList.remove('fp-drag');
+    const v = dy / Math.max(1, Date.now() - t0);                         // px per ms
+    if (dy > 140 || (dy > 40 && v > 0.5)) {
       suppressClick = Date.now() + 400;
-      fp.style.transition = 'transform .28s cubic-bezier(.4,0,1,1)'; fp.style.transform = 'translateY(100%)';
-      setTimeout(() => { fp.classList.add('swiped'); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); setTimeout(() => { fp.classList.remove('swiped'); fp.style.transition = fp.style.transform = fp.style.borderRadius = ''; }, 400); }, 260);
-    } else { fp.style.transition = 'transform .35s cubic-bezier(.2,.9,.3,1.1), border-radius .35s'; fp.style.transform = ''; fp.style.borderRadius = ''; }
+      const ms = Math.round(Math.max(160, Math.min(340, (innerHeight - dy) / Math.max(v, 1.6))));   // a hard flick closes faster
+      fp.style.transition = `transform ${ms}ms cubic-bezier(.2,.7,.3,1)`; fp.style.transform = 'translate3d(0, 100%, 0)';
+      document.body.style.setProperty('--fpdim', '0');
+      setTimeout(() => { fp.classList.add('swiped'); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); setTimeout(() => { fp.classList.remove('swiped'); fp.style.transition = fp.style.transform = fp.style.borderRadius = fp.style.animation = ''; document.body.style.removeProperty('--fpdim'); }, 450); }, ms);
+    } else {
+      fp.style.transition = 'transform .45s cubic-bezier(.32,.72,0,1), border-radius .45s'; fp.style.transform = ''; fp.style.borderRadius = '';
+      document.body.style.removeProperty('--fpdim'); setTimeout(() => { fp.style.animation = ''; }, 460);
+    }
   }, { passive: true });
 }
 
@@ -192,12 +199,12 @@ new MutationObserver(() => {
   const dir = decide(); hdr(true); if (!dir) return;
   const el = wrap();
   el.style.transition = 'none'; el.style.boxShadow = ''; el.style.willChange = 'transform, opacity';
-  el.style.transform = dir === 'push' ? 'translateX(28%)' : dir === 'back' ? 'translateX(-18%)' : dir === 'back-swiped' ? 'translateX(-8%)' : 'translateY(6px)';
-  el.style.opacity = dir === 'tab' ? '0' : '.4';
+  el.style.transform = dir === 'push' ? 'translate3d(30%, 0, 0)' : dir === 'back' ? 'translate3d(-20%, 0, 0)' : dir === 'back-swiped' ? 'translate3d(-8%, 0, 0)' : 'translate3d(0, 8px, 0)';
+  el.style.opacity = dir === 'tab' ? '0' : '.5';
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    el.style.transition = 'transform .34s cubic-bezier(.2,.8,.2,1), opacity .26s ease-out';
+    el.style.transition = dir === 'tab' ? 'transform .3s cubic-bezier(.32,.72,0,1), opacity .22s ease-out' : 'transform .44s cubic-bezier(.32,.72,0,1), opacity .3s ease-out';
     el.style.transform = ''; el.style.opacity = '';
-    setTimeout(() => { el.style.willChange = ''; }, 380);
+    setTimeout(() => { el.style.willChange = ''; }, 480);
   }));
 }).observe($('#view'), { childList: true });
 
@@ -337,3 +344,19 @@ new MutationObserver(() => rewrite($('#toasts'))).observe($('#toasts'), { childL
     np.classList.remove('np-in'); void np.offsetWidth; np.classList.add('np-in');
   });
 }
+
+
+// dim the page behind Now Playing while it's open (and while it's sliding in or out)
+{
+  const fp = $('#fullplayer');
+  const sync = () => document.body.classList.toggle('fp-on', !fp.hidden && !fp.classList.contains('closing'));
+  new MutationObserver(sync).observe(fp, { attributes: true, attributeFilter: ['hidden', 'class'] });
+}
+// pictures fade in once they've loaded (a broken one is shown anyway so nothing stays invisible)
+document.addEventListener('load', (e) => { if (e.target.tagName === 'IMG') e.target.classList.add('ld'); }, true);
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG') e.target.classList.add('ld'); }, true);
+setInterval(() => { for (const im of document.querySelectorAll('#view img:not(.ld)')) if (im.complete) im.classList.add('ld'); }, 800);
+// pictures already in memory show at once (no fade on every redraw, e.g. while typing a search)
+new MutationObserver((muts) => {
+  for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) for (const im of (n.tagName === 'IMG' ? [n] : n.querySelectorAll('img'))) if (im.complete && im.naturalWidth) im.classList.add('ld');
+}).observe($('#view'), { childList: true, subtree: true });
