@@ -30,30 +30,64 @@ function applyVolume() {
 // the phone app swaps in its own source (streams from OneDrive through its service worker)
 function srcFor(id) { return window.AmberSrc ? window.AmberSrc(id) : `/audio/${id}`; }
 
-// ---------------------------------------------------------------- Fresh Shuffle
-// Weighted random order that favours songs you haven't heard in a while, never repeats
-// until everything has played, skips songs you've hidden, and spreads out artists.
+// ---------------------------------------------------------------- Amber Shuffle
+// 1. Songs you've heard in the last two weeks go to the back, so a shuffle plays everything
+//    before it repeats (oldest-heard first among those).
+// 2. Every artist's songs are spread evenly across the list, with a random offset (the method
+//    Spotify published in 2014), and the same is done for albums within an artist. That avoids
+//    the clusters real randomness produces, which feel "not random" to people.
+// 3. A last pass keeps the same artist out of the next few songs and never plays the same album
+//    twice in a row. Hidden songs are left out. "True random" in Settings turns all this off.
+const RECENT_DAYS = 14;
+function spread(items, keyOf) {
+  // place each group's members at evenly spaced points (random offset + small jitter), then sort
+  const groups = new Map();
+  for (const it of items) { const k = keyOf(it) || it; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
+  const placed = [];
+  for (const g of groups.values()) {
+    const n = g.length, off = Math.random() / n;
+    g.forEach((it, i) => placed.push([off + i / n + (Math.random() - 0.5) * 0.2 / n, it]));
+  }
+  return placed.sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+}
+function dither(ids) {
+  const t = (id) => S.byId.get(id);
+  // within each artist, spread their albums first, then spread artists across the whole list
+  const byArtist = new Map();
+  for (const id of ids) { const k = t(id)?.ak || id; if (!byArtist.has(k)) byArtist.set(k, []); byArtist.get(k).push(id); }
+  const order = [];
+  for (const [k, g] of byArtist) order.push(...spread(shuffleArr(g), (id) => t(id)?.al).map((id) => ({ id, k })));
+  // spread() needs each artist's songs kept in their album-spread order: sort is stable on position
+  const groups = new Map();
+  for (const x of order) { if (!groups.has(x.k)) groups.set(x.k, []); groups.get(x.k).push(x.id); }
+  const placed = [];
+  for (const g of groups.values()) { const n = g.length, off = Math.random() / n; g.forEach((id, i) => placed.push([off + i / n + (Math.random() - 0.5) * 0.2 / n, id])); }
+  return placed.sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+}
+function separate(out) {
+  const t = (id) => S.byId.get(id);
+  const artists = new Set(out.map((id) => t(id)?.ak)).size;
+  const gap = Math.min(4, Math.max(1, artists - 1));          // how many songs before an artist may return
+  for (let i = 1; i < out.length; i++) {
+    const clash = (id) => { const x = t(id); if (!x) return false; for (let b = 1; b <= gap && i - b >= 0; b++) { const y = t(out[i - b]); if (y && (y.ak === x.ak || (b === 1 && y.al === x.al))) return true; } return false; };
+    if (!clash(out[i])) continue;
+    for (let j = i + 1; j < Math.min(out.length, i + 40); j++) if (!clash(out[j])) { const [m] = out.splice(j, 1); out.splice(i, 0, m); break; }
+  }
+  return out;
+}
 export function smartShuffle(ids, firstId = null) {
-  const pool = ids.filter((id) => id !== firstId);
+  const pool = [...new Set(ids)].filter((id) => id !== firstId);
   const visible = pool.filter((id) => !S.hidden.has(id));
   const list = visible.length ? visible : pool;
   let out;
   if (S.state.settings?.freshShuffle === false) out = shuffleArr(list);
   else {
-    const now = Date.now(), last = S.state.lastPlayed || {};
-    out = list.map((id) => {
-      const lp = last[id];
-      const days = lp ? Math.min(365, (now - lp) / 864e5) : 400;
-      const w = 1 + days;
-      return [Math.pow(Math.random(), 1 / w), id];
-    }).sort((a, b) => b[0] - a[0]).map((x) => x[1]);
-  }
-  // spread artists: avoid the same artist twice in a row
-  const art = (id) => S.byId.get(id)?.ak;
-  for (let i = 1; i < out.length; i++) {
-    if (art(out[i]) && art(out[i]) === art(out[i - 1])) {
-      for (let j = i + 1; j < Math.min(out.length, i + 12); j++) if (art(out[j]) !== art(out[i - 1])) { [out[i], out[j]] = [out[j], out[i]]; break; }
-    }
+    const last = S.state.lastPlayed || {}, cutoff = Date.now() - RECENT_DAYS * 864e5;
+    const fresh = list.filter((id) => !(last[id] > cutoff));
+    const heard = list.filter((id) => last[id] > cutoff).sort((a, b) => last[a] - last[b]);
+    // if almost everything was heard recently, just mix it all
+    out = fresh.length >= Math.min(20, list.length * 0.3) ? [...dither(fresh), ...dither(heard).sort((a, b) => last[a] - last[b] + (Math.random() - 0.5) * 3 * 864e5)] : dither(list);
+    out = separate(out);
   }
   return firstId ? [firstId, ...out] : out;
 }
@@ -72,7 +106,7 @@ function load(id, { autoplay = true, at = 0 } = {}) {
   fading = false;
   const d = cur();
   other().pause();
-  if (preloadedId === id && other().src.endsWith(srcFor(id))) {
+  if (preloadedId === id && other().src.endsWith(srcFor(id)) && !other().error) {
     active = 1 - active; preloadedId = null;
     cur().currentTime = at;
   } else {
@@ -242,14 +276,15 @@ function wire(d) {
     const cf = +(S.state.settings?.crossfade || 0);
     if (P.loopB != null) return;
     if (remain < Math.max(20, cf + 8) && !preloadedId && P.repeat !== 'one') preloadNext();
-    if (cf > 0 && !fading && remain <= cf && remain > 0.3 && preloadedId) crossfade(cf);
+    if (cf > 0 && !fading && remain <= cf && remain > 0.3 && preloadedId && !['track', 'album'].includes(P.sleep?.mode)) crossfade(cf);
   });
-  d.addEventListener('ended', () => { if (d === cur() && !fading) next(true); });
+  d.addEventListener('ended', () => { if (d === cur() && !(fading && fadeFrom)) { if (fading) { fading = false; applyVolume(); } next(true); } });
   d.addEventListener('waiting', () => { if (d === cur()) { P.loading = true; emit('state'); } });
   d.addEventListener('playing', () => { if (d === cur()) { failStreak = 0; P.loading = false; P.playing = true; emit('state'); } });
-  d.addEventListener('pause', () => { if (d === cur() && !fading && !d.ended) { P.playing = false; emit('state'); } });
+  d.addEventListener('pause', () => { if (d === cur() && !(fading && fadeFrom) && !d.ended) { P.playing = false; emit('state'); } });
   d.addEventListener('error', () => {
-    if (d !== cur() || !d.src) return;
+    if (d !== cur()) { if (preloadedId && !fading) { preloadedId = null; d.removeAttribute('src'); } return; }
+    if (!d.src) return;
     const failed = P.current, at = d.currentTime || P.time || 0;
     // a blip (Wi-Fi, server restart, expired OneDrive link): retry this song once from the same spot
     if (retried !== failed) {
@@ -266,12 +301,13 @@ function wire(d) {
     // several songs in a row failing means the connection is down, not the songs: stop instead of racing through the whole list
     if (++failStreak >= 3) { failStreak = 0; P.playing = false; emit('state'); toastFn(S.status.mode === 'offline' ? 'You’re offline — play something you’ve downloaded, or try again when you’re connected' : 'Can’t reach your music right now — check your connection and press play to try again', 'offline'); return; }
     toastFn(`Couldn’t play “${t?.t || 'song'}” — ${S.status.mode === 'offline' ? 'you’re offline and it isn’t downloaded' : 'source unavailable'}`, 'offline');
-    setTimeout(() => { if (P.current !== failed) return; const id = nextId(); if (id) { P.history.push(failed); load(id); } else pause(); }, 600);
+    setTimeout(() => { if (P.current !== failed) return; const id = nextId(); if (id) load(id); else pause(); }, 600);
   });
 }
 decks.forEach(wire);
 
 function preloadNext() {
+  if (window.AmberSrc && !(+(S.state.settings?.crossfade || 0) > 0)) return;
   const id = peekNext();
   if (!id) return;
   preloadedId = id;
@@ -329,16 +365,23 @@ function updateMediaSession(t) {
   if (!('mediaSession' in navigator)) return;
   const al = t.album;
   try {
+    // relative to the page (on the phone the app lives in a sub-folder, so "art/" would point nowhere)
+    const artUrl = al?.art ? new URL(`art/${al.id}.jpg`, document.baseURI).href : '';
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.t, artist: t.a, album: al?.name || '',
-      artwork: al?.art ? [{ src: `${location.origin}/art/${al.id}.jpg`, sizes: '600x600', type: 'image/jpeg' }] : [],
+      artwork: artUrl ? [{ src: artUrl, sizes: '600x600', type: 'image/jpeg' }] : [],
     });
+    // the phone supplies links iOS can fetch on its own (see phone.js)
+    if (al?.art && window.AmberArtFor) window.AmberArtFor(al.id).then((list) => {
+      if (!list.length || P.current !== t.i) return;
+      navigator.mediaSession.metadata = new MediaMetadata({ title: t.t, artist: t.a, album: al?.name || '', artwork: list });
+    }).catch(() => {});
   } catch {}
-  window.webkit?.messageHandlers?.amber?.postMessage({ type: 'nowPlaying', title: t.t, artist: t.a, album: al?.name || '', art: al?.art ? `${location.origin}/art/${al.id}.jpg` : '', duration: t.du });
+  window.webkit?.messageHandlers?.amber?.postMessage({ type: 'nowPlaying', title: t.t, artist: t.a, album: al?.name || '', art: al?.art ? new URL(`art/${al.id}.jpg`, document.baseURI).href : '', duration: t.du });
 }
 if ('mediaSession' in navigator) {
   const ms = navigator.mediaSession;
-  const h = { play, pause, nexttrack: () => next(), previoustrack: prev, seekto: (e) => seek(e.seekTime), seekforward: () => seekBy(10), seekbackward: () => seekBy(-10) };
+  const h = { play, pause, nexttrack: () => next(), previoustrack: prev, seekto: (e) => seek(e.seekTime), ...(window.AmberPhone ? {} : { seekforward: () => seekBy(10), seekbackward: () => seekBy(-10) }) };
   for (const [k, f] of Object.entries(h)) { try { ms.setActionHandler(k, f); } catch {} }
 }
 // Native bridge (Amber.app) calls these for media keys / Control Center

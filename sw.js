@@ -2,14 +2,14 @@
 //  • app files: served from cache, refreshed in the background (the app opens with no signal)
 //  • audio/ID?o=path: a downloaded copy if there is one, otherwise streamed from OneDrive (range by range, so seeking is instant)
 //  • art/ID.jpg: album covers from "Amber App Data/art", cached for good
-const VERSION = '20261225232737';
+const VERSION = '20261226121210';
 const SHELL = `amber-shell-${VERSION}`;
 const FOLDER = 'Amber App Data';
 const BASE = new URL('./', self.registration.scope).href;
 const SHELL_FILES = ['./', 'index.html', 'phone.js', 'touch.js', 'phone.css', 'config.js', 'app.js', 'store.js', 'ui.js', 'views.js', 'player.js', 'icons.js', 'styles.css', 'favicon.svg', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
 
-self.addEventListener('install', (e) => { e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES)).then(() => self.skipWaiting())); });
+self.addEventListener('install', (e) => { e.waitUntil(caches.open(SHELL).then((c) => c.addAll(SHELL_FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
     for (const k of await caches.keys()) if (k.startsWith('amber-shell-') && k !== SHELL) await caches.delete(k);

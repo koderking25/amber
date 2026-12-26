@@ -2,7 +2,7 @@
 import { icon } from './icons.js';
 import {
   S, esc, hashHue, fmtTime, isAvail, toggleLike, createPlaylist, addToPlaylist, removeFromPlaylist,
-  playlist, mix, setPinned, pinState, artistKey, emit, toggleHidden,
+  playlist, mix, madeLists, setPinned, pinState, artistKey, emit, toggleHidden,
 } from './store.js';
 import { P, playList, playNext, addToQueue, toggle, albumShuffle, startRadio } from './player.js';
 
@@ -204,7 +204,8 @@ export function artistOrder(a) {
 export function playCtx(key, opts = {}) {
   const ids = opts.ids || contextIds(key);
   const [type, ...rest] = key.split(':');
-  playList(ids, opts.start || 0, { type, id: rest.join(':'), key, name: contextName(key) }, opts);
+  const shuf = opts.shuffle ?? P.shuffle;
+  playList(ids, opts.start ?? (shuf ? -1 : 0), { type, id: rest.join(':'), key, name: contextName(key) }, shuf && opts.start == null ? { randomStart: true, ...opts } : opts);
 }
 export const ctxIsCurrent = (key) => P.ctx?.key === key;
 export function fabClick(key, opts = {}) {
@@ -361,6 +362,7 @@ function playlistSub(ids) {
     ...(S.state.playlists.length ? ['-', { scroll: S.state.playlists.map((pl) => ({ label: pl.name, icon: 'music', action: () => { const n = addToPlaylist(pl.id, ids); toast(n ? `Added to ${pl.name}` : `Already in ${pl.name}`); } })) }] : []),
   ];
 }
+const madeIds = () => new Set(madeLists().map((m) => m.id));
 export function ctxMenu(key, x, y) {
   const [type, ...rest] = key.split(':'); const id = rest.join(':');
   const ids = contextIds(key);
@@ -380,8 +382,11 @@ export function ctxMenu(key, x, y) {
     const al = S.albumById.get(id);
     if (al && S.artistByKey.has(al.ak)) items.push('-', { label: 'Go to artist', icon: 'user', action: () => go('/artist/' + encodeURIComponent(al.ak)) });
   }
-  if (type === 'album') items.push({ label: 'Change genre…', icon: 'grid', action: () => changeGenrePrompt(id) });
-  if (type === 'mix') items.push('-', { label: 'Save as playlist', icon: 'plus', action: () => saveMixAsPlaylist(id) });
+  if (type === 'album' && !window.AmberPhone) items.push({ label: 'Change genre…', icon: 'grid', action: () => changeGenrePrompt(id) });
+  if (type === 'mix') {
+    items.push('-', { label: 'Save as playlist', icon: 'plus', action: () => saveMixAsPlaylist(id) });
+    if (!mix(id)?.live && !madeIds().has(id)) items.push({ label: 'Refresh mix (new songs)', icon: 'shuffle', action: async () => { const { refreshMix } = await import('./store.js'); refreshMix(id); toast('New songs picked for this mix'); if (location.hash.includes('/mix/' + id)) dispatchEvent(new HashChangeEvent('hashchange')); } });
+  }
   if (type === 'playlist') items.push('-', { label: 'Rename', icon: 'edit', action: () => editPlaylist(id) }, { label: 'Delete playlist', icon: 'trash', action: () => removePlaylist(id) });
   openMenu(x, y, items);
 }
@@ -413,7 +418,7 @@ export const albumsFor = (ids) => [...new Set(ids.map((id) => S.byId.get(id)?.al
 // Freeze today's mix: same songs, same order, as a normal playlist that never reshuffles.
 export function saveMixAsPlaylist(id) {
   const m = mix(id); if (!m) return;
-  const tag = id + '@' + (S.state.mixCache?.day || '');
+  const tag = id + '@' + ((S.state.mixGen || {})[id] || 0);
   const existing = S.state.playlists.find((p) => p.fromMix === tag);
   if (existing) { toast(`Already saved as “${existing.name}”`); return go('/playlist/' + existing.id); }
   const date = new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });

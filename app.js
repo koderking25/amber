@@ -244,28 +244,30 @@ function queueBody() {
   const user = up.filter((x) => x.user), rest = up.filter((x) => !x.user);
   const qrow = (x, i) => { const tr = S.byId.get(x.id); if (!tr) return ''; return `<div class="q-row${isAvail(x.id) ? '' : ' unavail'}" data-qi="${i}"><div class="cov">${trackArt(tr)}</div><div class="meta"><div class="n1">${esc(tr.t)}</div><div class="n2">${esc(tr.a)}</div></div><button class="x" data-qx="${i}" title="Remove">${icon('close', 16)}</button></div>`; };
   window.__q = up;
-  return `${t ? `<div class="q-sec">Now playing</div><div class="q-row now" data-go="/album/${t.al}"><div class="cov">${trackArt(t)}</div><div class="meta"><div class="n1">${esc(t.t)}</div><div class="n2">${esc(t.a)}</div></div></div>` : '<div class="empty" style="padding:40px 10px">Nothing playing yet</div>'}
-    ${user.length ? `<div class="q-sec">Next in queue<button data-clearq>Clear</button></div>${user.map((x) => qrow(x, up.indexOf(x))).join('')}` : ''}
+  return `${t ? `<div class="q-sec">Now playing</div><div class="q-row now" data-go="/album/${t.al}" data-closefull><div class="cov">${trackArt(t)}</div><div class="meta"><div class="n1">${esc(t.t)}</div><div class="n2">${esc(t.a)}</div></div></div>` : '<div class="empty" style="padding:40px 10px">Nothing playing yet</div>'}
+    ${user.length ? `<div class="q-sec">Next in queue<button data-clearqueue>Clear</button></div>${user.map((x) => qrow(x, up.indexOf(x))).join('')}` : ''}
     ${rest.length ? `<div class="q-sec">Next from: ${esc(P.ctx?.name || 'your music')}</div>${rest.map((x) => qrow(x, up.indexOf(x))).join('')}` : ''}`;
 }
 
 // ================================================================= full player (Apple Music style)
-let fpOpen = false, fpTab = 'next';
+let fpOpen = false, fpTab = 'next', fpShown = null;
 function openFull() {
   if (!P.current) return;
   fpOpen = true; const el = $('#fullplayer'); el.hidden = false; el.classList.remove('closing'); renderFull();
 }
 function closeFull() {
   if (!fpOpen) return;
-  fpOpen = false; const el = $('#fullplayer'); el.classList.add('closing');
+  fpOpen = false; fpShown = null; const el = $('#fullplayer'); el.classList.add('closing');
   setTimeout(() => { if (!fpOpen) { el.hidden = true; el.innerHTML = ''; } }, 330);
 }
 function renderFull() {
   if (!fpOpen) return;
   const t = S.byId.get(P.current); if (!t) return closeFull();
+  fpShown = P.current;
   const al = t.album;
   const bg = al?.art ? `url(art/${al.id}.jpg)` : `linear-gradient(135deg, hsl(${(al?.id || 'x').charCodeAt(0) * 7 % 360} 60% 40%), #111)`;
   const vol = P.muted ? 0 : P.volume;
+  const keep = { inner: $('#fullplayer .fp-inner')?.scrollTop || 0, list: $('#fullplayer .fp-list')?.scrollTop || 0 };
   $('#fullplayer').innerHTML = `
     <div class="fp-bg">${[0, 1, 2].map(() => `<div class="blob" style="background-image:${bg}"></div>`).join('')}</div><div class="fp-shade"></div>
     <button class="fp-close" data-closefull title="Close (Esc)">${icon('chevronDown', 22)}</button>
@@ -293,6 +295,15 @@ function renderFull() {
         <div class="fp-list">${fpTab === 'next' ? queueBody() : fpInfo(t)}</div>
       </div>
     </div>`;
+  const inner = $('#fullplayer .fp-inner'), list = $('#fullplayer .fp-list');
+  if (inner) inner.scrollTop = keep.inner; if (list) list.scrollTop = keep.list;
+}
+// small updates without redrawing the whole big player
+function syncFullButtons() {
+  const sh = $('#fullplayer [data-act="shuffle"]'); if (sh) sh.classList.toggle('on', !!P.shuffle);
+  const rp = $('#fullplayer [data-act="repeat"]'); if (rp) { rp.classList.toggle('on', P.repeat !== 'off'); rp.innerHTML = icon(P.repeat === 'one' ? 'repeat1' : 'repeat', 22); }
+  const a = $('#fp-art'); if (a) a.classList.toggle('paused', !P.playing);
+  const b = $('#fullplayer [data-act="toggle"]'); if (b) b.innerHTML = icon(P.playing ? 'pause' : 'play', 46);
 }
 function fpInfo(t) {
   const al = t.album;
@@ -319,8 +330,9 @@ onPlayer((w) => {
     for (const b of $$('[data-shuffle]')) b.classList.toggle('on', ctxIsCurrent(b.dataset.shuffle) && P.shuffle);
     refreshPlaying();
     if (fpOpen) {
-      if (w === 'track' && P.current !== lastTrack) renderFull();
-      else { const a = $('#fp-art'); if (a) a.classList.toggle('paused', !P.playing); const b = $('#fullplayer [data-act="toggle"]'); if (b) b.innerHTML = icon(P.playing ? 'pause' : 'play', 46); }
+      // redraw whenever the song on screen isn't the one playing (a 'state' signal can arrive before 'track')
+      if (P.current !== fpShown) renderFull();
+      else syncFullButtons();
     }
     lastTrack = P.current;
     document.title = P.current && P.playing ? `${S.byId.get(P.current)?.t} • ${S.byId.get(P.current)?.a}` : 'Amber';
@@ -340,7 +352,7 @@ function renderSidebarPlaying() {
 }
 
 on((what) => {
-  if (what === 'likes') { renderPlayer(); if (fpOpen) renderFull(); for (const b of $$('[data-like]')) { const on = S.likes.has(b.dataset.like); b.classList.toggle('on', on); b.innerHTML = icon(on ? 'heartFill' : 'heart', b.closest('#fullplayer') ? 26 : b.closest('#player') ? 18 : 16); } if (route.name === 'liked') rerender(); else renderSidebar(); }
+  if (what === 'likes') { renderPlayer(); for (const b of $$('[data-like]')) { const on = S.likes.has(b.dataset.like); b.classList.toggle('on', on); b.innerHTML = icon(on ? 'heartFill' : 'heart', b.closest('#fullplayer') ? 26 : b.closest('#player') ? 18 : 16); } if (route.name === 'liked') rerender(); else renderSidebar(); }
   if (what === 'playlists') { renderSidebar(); if (route.name === 'playlist' || route.name === 'library') rerender(); }
   if (what === 'pins') { renderSidebar(); if (['album', 'playlist', 'liked', 'downloads', 'mix', 'artist', 'collection'].includes(route.name)) refreshPinButtons(); }
   if (what === 'avail') { if (S.ready) rerender(); }
@@ -433,12 +445,12 @@ document.addEventListener('click', async (e) => {
     return;
   }
   if ((x = a('[data-fullplayer]'))) return openFull();
-  if ((x = a('[data-closefull]'))) { closeFull(); if (x.tagName !== 'A') return; }
+  if ((x = a('[data-closefull]'))) { closeFull(); if (x.dataset.go) return go(x.dataset.go); if (x.tagName !== 'A') return; }
   if ((x = a('[data-fptab]'))) { fpTab = x.dataset.fptab; return renderFull(); }
   if ((x = a('[data-fpmenu]'))) { const r = x.getBoundingClientRect(); return trackMenu([P.current], r.left - 180, r.top - 300); }
   if ((x = a('[data-qx]'))) { e.stopPropagation(); return removeUpcoming(window.__q[+x.dataset.qx]); }
   if ((x = a('[data-qi]'))) return jumpTo(window.__q[+x.dataset.qi]);
-  if ((x = a('[data-clearq]'))) return clearQueue();
+  if ((x = a('[data-clearqueue]'))) return clearQueue();
   if ((x = a('[data-scroll]'))) { const row = x.closest('.shelf').querySelector('.row-scroll'); row.scrollBy({ left: +x.dataset.scroll * row.clientWidth * 0.85 }); return; }
   if ((x = a('[data-libchip]'))) { libFilter = libFilter === x.dataset.libchip ? 'all' : x.dataset.libchip; return renderSidebar(); }
   if ((x = a('[data-newplaylist]'))) { const pl = createPlaylist(); go('/playlist/' + pl.id); setTimeout(() => editPlaylist(pl.id), 250); return; }
@@ -482,7 +494,7 @@ document.addEventListener('input', (e) => {
     clearTimeout(window.__st);
     clearTimeout(window.__rq);
     if (q.trim().length >= 2) window.__rq = setTimeout(() => { const v = q.trim(); S.state.recentSearches = [v, ...(S.state.recentSearches || []).filter((x) => x.toLowerCase() !== v.toLowerCase() && !v.toLowerCase().startsWith(x.toLowerCase()))].slice(0, 10); saveState(['recentSearches']); }, 1800);
-    window.__st = setTimeout(() => { const h = '/search' + (q ? '?q=' + encodeURIComponent(q) : ''); if (route.name === 'search') history.replaceState(null, '', '#' + h); else location.hash = h; if (route.name === 'search') render(); }, 90);
+    window.__st = setTimeout(() => { const h = '/search' + (q ? '?q=' + encodeURIComponent(q) : ''); if (route.name === 'search') { history.replaceState(null, '', '#' + h); render(true); } else location.hash = h; }, 90);
   }
   if (el.dataset.findin != null) {
     const q = norm(el.value).trim(); let shown = 0;
@@ -517,7 +529,7 @@ function playFromList(l, idx) {
   const t = S.byId.get(l.ids[idx]);
   if (!isAvail(t?.i)) return toast('This song isn’t available right now — connect the SSD or go online', 'offline');
   const [type, ...rest] = (l.ctxKey || 'queue:').split(':');
-  playList(l.ids, idx, { type, id: rest.join(':'), key: l.ctxKey, name: ctxNameFor(l.ctxKey) }, { shuffle: false });
+  playList(l.ids, idx, { type, id: rest.join(':'), key: l.ctxKey, name: ctxNameFor(l.ctxKey) });
 }
 function ctxNameFor(key) {
   const [type, ...rest] = (key || '').split(':'); const id = rest.join(':');
@@ -666,7 +678,7 @@ async function maybeReloadLibrary() {
   try {
     await Promise.all([loadState(), refreshStatus()]);
     await loadLibrary();
-    lastScanAt = S.status.library?.scannedAt || 0;
+    lastScanAt = S.status.library?.scannedAt ? `${S.status.library.scannedAt}:${S.status.library.rev || 0}` : 0;
     await refreshAvail();
     refreshPins();
   } catch (e) { console.error(e); }

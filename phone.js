@@ -76,6 +76,25 @@ async function meta(name) {
   if (!r.ok) throw new Error(`OneDrive said ${r.status}`);
   const j = await r.json(); return { etag: j.eTag, size: j.size, url: j['@microsoft.graph.downloadUrl'] };
 }
+// Lock-screen / Control Center artwork. iOS fetches it itself, outside the app's background
+// worker, so it needs a real link it can download: the cover's own (temporary) OneDrive link,
+// plus a copy of the picture embedded in the data as a fallback.
+const artLinks = new Map();
+window.AmberArtFor = async (albumId) => {
+  const hit = artLinks.get(albumId);
+  if (hit && hit.exp > Date.now()) return hit.list;
+  const list = [];
+  try {
+    const m = MOCK ? { url: `${MOCK}/api/phone/dev/file?p=${encodeURIComponent('art/' + albumId + '.jpg')}` } : await meta('art/' + albumId + '.jpg');
+    if (m?.url) list.push({ src: m.url, sizes: '600x600', type: 'image/jpeg' });
+  } catch {}
+  try {
+    const blob = await (await fetch(`art/${albumId}.jpg`)).blob();   // via the worker's cache: works offline too
+    if (blob.size) list.push({ src: await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(blob); }), sizes: '600x600', type: 'image/jpeg' });
+  } catch {}
+  artLinks.set(albumId, { list, exp: Date.now() + 45 * 60e3 });   // OneDrive links last about an hour
+  return list;
+};
 const gunzipJSON = async (blob) => new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).json();
 
 // files from "Amber App Data", kept in Cache Storage so the app opens offline
@@ -104,7 +123,7 @@ async function fetchData(name, onProgress) {
 
 // ------------------------------------------------------------------ library + state
 let LIB = null, libStats = null, pathOf = new Map(), notHere = [];
-const LOCAL_KEYS = ['recent', 'settings', 'session', 'positions', 'recentSearches', 'mixCache', 'pins'];
+const LOCAL_KEYS = ['recent', 'settings', 'session', 'positions', 'recentSearches', 'mixCache', 'mixGen', 'pins'];
 const SHARED_KEYS = ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden'];
 const DEFAULTS = { likes: [], playlists: [], plays: {}, lastPlayed: {}, recent: [], pins: [], history: [], hidden: [], positions: {}, mixCache: null, settings: { crossfade: 0, shuffleMode: 'fresh' }, session: null };
 let mac = {};       // the Mac's published state
@@ -305,7 +324,11 @@ async function checkUpdates(announce = false) {
     const lib = await refreshers.library?.();
     if (lib) { refreshers.library = null; const ui = await import('./ui.js'); ui.toast?.('Your library was updated on your Mac — reopen Amber to see it'); }
     else if (announce) { const ui = await import('./ui.js'); ui.toast?.(st ? 'Synced with your Mac' : 'Already up to date'); }
-  } catch {}
+  } catch (e) {
+    const ui = await import('./ui.js');
+    if (e?.message === 'signed-out') ui.toast?.('Your Microsoft sign-in ran out — go to Settings and tap Sign out, then sign in again', 'offline');
+    else if (announce) ui.toast?.('Couldn’t reach OneDrive — check your connection and try again', 'offline');
+  }
 }
 
 // ------------------------------------------------------------------ start

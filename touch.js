@@ -12,6 +12,9 @@ const $ = (s, r = document) => r.querySelector(s);
 const wrap = () => $('#view-wrap');
 const LONG = 420;      // ms to hold for a long-press (iOS context menus open at about this point)
 const SLOP = 10;       // px a finger may wander before a tap/hold becomes a scroll
+let longFired = false;
+// however long the finger stays down after a long-press, the lift mustn't tap an item in the sheet
+document.addEventListener('touchend', () => { if (longFired) { longFired = false; suppressClick = Math.max(suppressClick, Date.now() + 350); } }, { capture: true, passive: true });
 let suppressClick = 0; // swallow the click iOS sends after a long-press or swipe
 
 // iOS only shows :active styles when the page listens for touches
@@ -46,7 +49,9 @@ document.addEventListener('touchstart', (e) => {
       el.classList.remove('pressing');
       suppressClick = Date.now() + 700;
       el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: hold.x, clientY: hold.y }));
-      hold = null;
+      hold = null; longFired = true;
+      // once the sheet closes, un-highlight the song that was held
+      const watch = setInterval(() => { if (!$('body > .menu')) { clearInterval(watch); for (const r of document.querySelectorAll('.trow.sel')) r.classList.remove('sel'); } }, 250);
     }, LONG);
   }
 }, { passive: true });
@@ -256,7 +261,7 @@ retint();
 new MutationObserver(() => {
   const fp = $('#fullplayer'); if (fp.hidden || $('.fp-top', fp) || !$('.fp-inner', fp)) return;
   const name = P.ctx?.name; if (!name) return;
-  const kind = P.ctx?.type === 'album' ? 'Playing from album' : P.ctx?.type === 'artist' ? 'Playing from artist' : 'Playing from';
+  const kind = { album: 'Playing from album', artist: 'Playing from artist', playlist: 'Playing from playlist', mix: 'Playing from mix', search: 'Playing from search', radio: 'Playing radio', liked: 'Playing from' }[P.ctx?.type] || 'Playing from';
   const el = document.createElement('div'); el.className = 'fp-top';
   el.innerHTML = `<small></small><b></b>`; el.firstChild.textContent = kind; el.lastChild.textContent = name;
   fp.appendChild(el);

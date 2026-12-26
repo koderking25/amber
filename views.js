@@ -65,7 +65,7 @@ export function home() {
     <button class="act-card albumshuf" data-albumshuffle="music"><span class="ic">${icon('albums', 26)}</span><span><b>Album Shuffle</b><small>Random albums, played start to finish</small></span></button>
     <a class="act-card stats" href="#/stats"><span class="ic">${icon('chart', 26)}</span><span><b>Your Stats</b><small>Your own Wrapped — any day of the year</small></span></a>
   </div></div>
-  ${shelf('Made for you', daily.map(mixCard).join(''), { sub: 'Fresh mixes from your own collection, new every day' })}
+  ${shelf('Made for you', daily.map(mixCard).join(''), { sub: 'Mixes from your own collection — they keep their order until you refresh them' })}
   ${recent.length ? shelf('Recently played', recent.slice(0, 20).map((r) => r.card).join('')) : ''}
   ${(() => { const ti = topArtists.map((a) => thisIsFor(a.key)).filter(Boolean).slice(0, 16); return ti.length ? shelf('This Is', ti.map(mixCard).join(''), { sub: 'The essential tracks of your top artists', more: '/made/thisis' }) : ''; })()}
   ${(() => { const ml = madeLists().filter((m) => m.style === 'ess' && m.kind !== 'Decade'); return ml.length ? shelf('Playlists by Amber', ml.map(mixCard).join(''), { sub: 'Built from your own collection', more: '/made' }) : ''; })()}
@@ -128,8 +128,10 @@ export function searchView(q) {
     }[top.kind]();
     topHtml = `<div><h2 class="h2" style="margin-bottom:14px">Top result</h2><div class="top-result" data-go="${conf.go}">${conf.art}<div class="t">${esc(conf.t)}</div><div class="s">${conf.s ? `<span>${esc(conf.s)}</span>` : ''}<span class="tag">${conf.tag}</span></div>${fab(conf.key, 22)}</div></div>`;
   }
-  const sKey = registerList(r.songs, 'search:' + q);
-  if (only === 'songs') return `<div class="page-top">${chips}${trackList(r.songs, 'search:' + q)}</div>`;
+  // the player works with song IDs: search returns whole song records, so hand it their IDs
+  const songIds = r.songs.map((t) => t.i);
+  const sKey = registerList(songIds, 'search:' + q);
+  if (only === 'songs') return `<div class="page-top">${chips}${trackList(songIds, 'search:' + q)}</div>`;
   return `<div class="page-top">${chips}
     ${r.songs.length || topHtml ? `<div class="pad search-top">${topHtml}`: '<div style="display:none">'}
       <div><h2 class="h2" style="margin-bottom:14px">Songs</h2><div class="mini-list tracks no-album">${r.songs.slice(0, 5).map((t, i) => trackRow(t, i, sKey, { mode: 'mini' })).join('')}</div></div>
@@ -137,7 +139,7 @@ export function searchView(q) {
     ${r.artists.length ? shelf('Artists', r.artists.map(artistCard).join('')) : ''}
     ${r.albums.length ? shelf('Albums', r.albums.map((a) => albumCard(a)).join('')) : ''}
     ${r.playlists.length ? shelf('Playlists', r.playlists.map((p) => p.kind ? mixCard(p) : playlistCard(p)).join('')) : ''}
-    ${r.songs.length > 5 ? `<section class="shelf"><div class="pad shelf-head"><h2 class="h2">All matching songs</h2></div>${trackList(r.songs, 'search:' + q)}</section>` : ''}
+    ${r.songs.length > 5 ? `<section class="shelf"><div class="pad shelf-head"><h2 class="h2">All matching songs</h2></div>${trackList(songIds, 'search:' + q)}</section>` : ''}
   </div>`;
 }
 function browse() {
@@ -325,10 +327,10 @@ export function liked() {
 export function mixView(id) {
   const m = mix(id);
   if (!m) return notFound();
-  const saved = S.state.playlists.find((p) => p.fromMix === id + '@' + (S.state.mixCache?.day || ''));
+  const saved = S.state.playlists.find((p) => p.fromMix === id + '@' + ((S.state.mixGen || {})[id] || 0));
   const extraActions = saved
     ? `<a class="pill-btn save-mix done" href="#/playlist/${saved.id}">${icon('check', 16)} Saved as “${esc(saved.name)}”</a>`
-    : `<button class="pill-btn save-mix" data-savemix="${esc(id)}" title="Keep today's songs, in this exact order, as a playlist">${icon('plus', 16)} Save as playlist</button>`;
+    : `<button class="pill-btn save-mix" data-savemix="${esc(id)}" title="Keep these songs, in this exact order, as a playlist">${icon('plus', 16)} Save as playlist</button>`;
   return listPage({ key: 'mix:' + id, ids: m.tracks, title: m.name, type: m.kind, art: mixArt(m), desc: m.desc, sub: 'Amber', color: m.color, extraActions });
 }
 export function genreView(name) {
@@ -417,7 +419,7 @@ export function settings() {
     </div>
 
     <div class="settings-card"><h3>${icon('wave', 22)} Playback</h3>
-      <div class="rowx"><div><b>Fresh Shuffle</b><p>Shuffle favours songs you haven't heard in a while, never repeats until everything has played, and won't play the same artist twice in a row. Turn off for plain random.</p></div><button class="switch${cfg.freshShuffle !== false ? ' on' : ''}" data-toggle="freshShuffle"></button></div>
+      <div class="rowx"><div><b>Smart Shuffle</b><p>Plays songs you haven't heard in the last two weeks first, spreads each artist and album evenly through the list, and keeps the same artist from coming back for a few songs. Turn off for plain random.</p></div><button class="switch${cfg.freshShuffle !== false ? ' on' : ''}" data-toggle="freshShuffle"></button></div>
       <div class="rowx"><div><b>Hidden from shuffle & mixes</b><p>${S.hidden.size ? `${S.hidden.size} song${S.hidden.size === 1 ? '' : 's'} won't come up in shuffle, Surprise Me or mixes (they still play when you pick them).` : 'Right-click any song → “Hide from shuffle & mixes” to stop it coming up.'}</p></div>${S.hidden.size ? '<button class="pill-btn" data-unhideall>Show all again</button>' : ''}</div>
       <div class="rowx"><div><b>Autoplay</b><p>When an album or playlist ends, keep playing similar songs from your library instead of stopping.</p></div><button class="switch${cfg.autoplay !== false ? ' on' : ''}" data-toggle="autoplay"></button></div>
       <div class="rowx"><div><b>Crossfade</b><p>Blend songs into each other.</p></div><div style="display:flex;align-items:center;gap:12px"><input type="range" class="slider" min="0" max="12" step="1" value="${cfg.crossfade || 0}" data-setting="crossfade"><b data-out="crossfade">${cfg.crossfade ? cfg.crossfade + ' s' : 'Off'}</b></div></div>
@@ -496,7 +498,7 @@ export function madeView(tab = '') {
     thisis: ['This Is', 'The essential tracks of every artist with enough songs in your library', made.filter((m) => m.style === 'thisis').sort((a, b) => b.weight - a.weight)],
     ess: ['Essentials', 'The biggest songs of each genre — and of your whole collection', made.filter((m) => m.style === 'ess' && m.kind !== 'Decade')],
     decades: ['Decades', 'Ranked hits and daily-shuffled mixes, decade by decade', [...made.filter((m) => m.kind === 'Decade'), ...mx.filter((m) => m.kind === 'Decade')]],
-    mixes: ['Made for you', 'New every day', mx.filter((m) => m.kind !== 'Decade')],
+    mixes: ['Made for you', 'Mixes from your collection', mx.filter((m) => m.kind !== 'Decade')],
   };
   const keys = tab && groups[tab] ? [tab] : Object.keys(groups);
   const chips = `<div class="filters">${[['', 'All'], ...Object.entries(groups).map(([k, g]) => [k, g[0]])].map(([k, n]) => `<a class="chip${k === (tab || '') ? ' on' : ''}" href="#/made${k ? '/' + k : ''}">${n}</a>`).join('')}</div>`;

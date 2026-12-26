@@ -48,8 +48,9 @@ body.phone[data-route="search"] .page-top { padding-top: calc(var(--st) + 112px)
 
 /* ---------------------------------------------------------------- tab bar (fades into the page like Spotify's) */
 #tabbar { display: none; }
-body.phone #tabbar { display: flex; height: calc(var(--tab-h) + var(--sb)); padding-bottom: var(--sb); z-index: 40;
-  background: linear-gradient(180deg, rgba(18,18,18,0) 0%, rgba(10,10,10,.92) 38%, #0a0a0a 100%); margin-top: calc(-1 * 22px); padding-top: 22px; box-sizing: content-box; pointer-events: none; }
+/* the home-indicator strip is counted once: icons sit just above it, like Spotify and Apple Music */
+body.phone #tabbar { display: flex; box-sizing: content-box; height: var(--tab-h); padding: 18px 0 max(calc(var(--sb) - 10px), 6px); margin-top: -18px; z-index: 40;
+  background: linear-gradient(180deg, rgba(10,10,10,0) 0%, rgba(10,10,10,.94) 34%, #0a0a0a 100%); pointer-events: none; }
 body.phone #tabbar a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 10.5px; font-weight: 500; color: #a7a7a7; pointer-events: auto; transition: color .15s, transform .15s; }
 body.phone #tabbar a:active { transform: scale(.9); }
 body.phone #tabbar a svg { width: 24px; height: 24px; }
@@ -266,3 +267,18 @@ body.phone .sheet-head .sh-t { min-width: 0; display: flex; flex-direction: colu
 body.phone .sheet-head b { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.phone .sheet-head span { font-size: 13.5px; color: #a7a7a7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.phone #fullplayer.swiped.closing { animation: none; transform: translateY(100%); }
+
+/* the top search result's play button was invisible (it only appears on mouse hover) but still caught taps */
+body.phone .top-result .play-fab { opacity: 1; transform: none; }
+body.phone .top-result { display: grid !important; grid-template-columns: 72px minmax(0, 1fr) 52px; grid-template-rows: auto auto; column-gap: 14px; row-gap: 4px; align-items: center;
+  height: auto !important; min-height: 0; padding: 12px; border-radius: 8px; background: #1f1f1f; transition: transform .15s var(--ios); }
+body.phone .top-result:active { transform: scale(.98); }
+body.phone .top-result > .art { grid-row: 1 / 3; width: 72px !important; height: 72px !important; margin: 0 !important; box-shadow: none; }
+body.phone .top-result > .t { grid-column: 2; align-self: end; font-size: 18px !important; line-height: 1.2; margin: 0 !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.phone .top-result > .s { grid-column: 2; align-self: start; margin: 0 !important; font-size: 13px; }
+body.phone .top-result > .play-fab { grid-column: 3; grid-row: 1 / 3; position: static !important; width: 48px; height: 48px; }
+body.phone .search-top > div > .h2 { font-size: 19px; margin-bottom: 10px !important; }
+body.phone .search-top { gap: 22px; }
+body.phone .search-chips { display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 8px; scrollbar-width: none; margin-top: 4px; }
+body.phone .search-chips::-webkit-scrollbar { display: none; }
+body.phone .search-chips .chip { flex: none; }

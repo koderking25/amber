@@ -17,6 +17,7 @@ export const artistKey = (a) => norm(primaryArtist(a)).replace(/^the\s+/, '').re
 const MUSIC = 'music';
 
 export async function loadLibrary() {
+  mixMem = null; madeMem = null;
   const r = await fetch('/api/library');
   const lib = await r.json();
   if (lib.empty) { S.ready = false; S.empty = true; return; }
@@ -74,6 +75,7 @@ export async function loadState() {
 }
 S.hidden = new Set();
 export function toggleHidden(ids, hide) {
+  mixMem = null; madeMem = null;   // hidden songs leave mixes and Amber playlists right away
   for (const id of ids) hide ? S.hidden.add(id) : S.hidden.delete(id);
   S.state.hidden = [...S.hidden]; saveState(['hidden']); emit('hidden');
 }
@@ -267,45 +269,64 @@ export function shuffleArr(arr, rnd = Math.random) {
 export const daySeed = () => { const d = new Date(); return d.getFullYear() * 1000 + d.getMonth() * 40 + d.getDate(); };
 const MIX_COLORS = ['#ff8a3d', '#e94e77', '#7b61ff', '#2bb6a3', '#3d8bff', '#d4a017', '#c2417a', '#4caf50'];
 
-// Mixes are generated once per day and saved, so they never change under you
-// (not on restart, not as play counts change).
+// Mixes are made once and then kept exactly as they are — same songs, same order, every day —
+// until you choose "Refresh mix". (On Repeat is the exception: it's a live ranking of your most-played songs.)
 const slug = (x) => norm(x).replace(/[^a-z0-9]+/g, '-');
 let mixMem = null;
-export function mixes() {
-  const day = daySeed();
-  if (mixMem && mixMem.day === day) return mixMem.list;
-  const saved = S.state.mixCache;
-  if (saved && saved.day === day && saved.list?.length) {
-    mixMem = { day, list: saved.list.map((m) => ({ ...m, tracks: m.tracks.filter((id) => S.byId.has(id)) })) };
-    return mixMem.list;
-  }
+function buildMixes() {
   const plays = S.state.plays;
   const ok = (id) => !S.hidden.has(id);
+  const gen = S.state.mixGen || {};                       // bumped by "Refresh mix" to pick a new set
+  const seedFor = (id, base) => seeded(base + (gen[id] || 0) * 104729);
   const out = [];
-  // On Repeat (snapshot for today)
   const onRepeat = Object.entries(plays).sort((a, b) => b[1] - a[1]).map((x) => x[0]).filter((id) => S.byId.has(id) && ok(id)).slice(0, 50);
-  if (onRepeat.length >= 8) out.push({ id: 'repeat', name: 'On Repeat', kind: 'Mix', tracks: onRepeat, color: '#ffb23f', desc: 'The songs you can\u2019t stop playing' });
-  // Forgotten favourites: loved once, not heard in 60+ days
+  if (onRepeat.length >= 8) out.push({ id: 'repeat', name: 'On Repeat', kind: 'Mix', tracks: onRepeat, color: '#ffb23f', desc: 'The songs you can\u2019t stop playing', live: true });
   const cutoff = Date.now() - 60 * 864e5;
   const forgotten = Object.entries(plays).filter(([id, n]) => n >= 3 && (S.state.lastPlayed[id] || 0) < cutoff && S.byId.has(id) && ok(id)).map((x) => x[0]);
-  if (forgotten.length >= 10) out.push({ id: 'forgotten', name: 'Forgotten Favourites', kind: 'Mix', tracks: shuffleArr(forgotten, seeded(day + 3)).slice(0, 50), color: '#c2417a', desc: 'Songs you used to love and haven\u2019t heard in months' });
-  // One mix per big genre — fixed id per genre, seeded per genre+day
-  S.genres.slice(0, 8).forEach((g, i) => {
-    const rnd = seeded(day * 31 + hashHue(g.name) * 7919);
-    const pick = shuffleArr(g.tracks.filter(ok), rnd).slice(0, 50);
-    const arts = [...new Set(pick.map((id) => S.byId.get(id)?.pa))].slice(0, 3);
-    out.push({ id: 'g-' + slug(g.name), name: `${g.name} Mix`, kind: 'Daily Mix', tracks: pick, color: MIX_COLORS[hashHue(g.name) % MIX_COLORS.length], desc: arts.join(', ') + ' and more' });
+  if (forgotten.length >= 10) out.push({ id: 'forgotten', name: 'Forgotten Favourites', kind: 'Mix', tracks: shuffleArr(forgotten, seedFor('forgotten', 3)).slice(0, 50), color: '#c2417a', desc: 'Songs you used to love and haven\u2019t heard in months' });
+  S.genres.slice(0, 8).forEach((g) => {
+    const id = 'g-' + slug(g.name);
+    const pick = shuffleArr(g.tracks.filter(ok), seedFor(id, hashHue(g.name) * 7919)).slice(0, 50);
+    out.push({ id, name: `${g.name} Mix`, kind: 'Mix', tracks: pick, color: MIX_COLORS[hashHue(g.name) % MIX_COLORS.length], genre: g.name });
   });
   for (const d of [1950, 1960, 1970, 1980, 1990, 2000, 2010]) {
     const ids = S.tracks.filter((t) => t.c === MUSIC && t.y >= d && t.y < d + 10 && ok(t.i)).map((t) => t.i);
-    if (ids.length >= 30) out.push({ id: 'dec' + d, name: `${String(d).slice(2)}s Mix`, kind: 'Decade', tracks: shuffleArr(ids, seeded(day + d)).slice(0, 60), color: MIX_COLORS[(d / 10) % MIX_COLORS.length], desc: `The best of the ${d}s from your shelves` });
+    if (ids.length >= 30) out.push({ id: 'dec' + d, name: `${String(d).slice(2)}s Mix`, kind: 'Decade', tracks: shuffleArr(ids, seedFor('dec' + d, d)).slice(0, 60), color: MIX_COLORS[(d / 10) % MIX_COLORS.length], desc: `The best of the ${d}s from your shelves` });
   }
   const unplayed = S.tracks.filter((t) => t.c === MUSIC && !plays[t.i] && ok(t.i));
-  out.push({ id: 'discover', name: 'Rediscover', kind: 'Mix', tracks: shuffleArr(unplayed, seeded(day + 11)).slice(0, 60).map((t) => t.i), color: '#7b61ff', desc: 'Songs from your CDs you\u2019ve never played in Amber \u2014 new every day' });
-  S.state.mixCache = { day, list: out };
-  saveState(['mixCache']);
-  mixMem = { day, list: out };
+  out.push({ id: 'discover', name: 'Rediscover', kind: 'Mix', tracks: shuffleArr(unplayed, seedFor('discover', 11)).slice(0, 60).map((t) => t.i), color: '#7b61ff', desc: 'Songs from your CDs you\u2019ve never played in Amber' });
   return out;
+}
+const artistsDesc = (ids) => [...new Set(ids.map((id) => S.byId.get(id)?.pa).filter(Boolean))].slice(0, 3).join(', ') + ' and more';
+export function mixes() {
+  if (mixMem) return mixMem;
+  const kept = new Map((S.state.mixCache?.list || []).map((m) => [m.id, m]));
+  let changed = !S.state.mixCache?.kept;
+  const out = buildMixes().map((m) => {
+    const k = kept.get(m.id);
+    if (!m.live && k?.tracks?.length) {
+      // keep the saved songs and order; drop only songs that are gone or hidden
+      const tracks = k.tracks.filter((id) => S.byId.has(id) && !S.hidden.has(id));
+      if (tracks.length >= Math.min(8, m.tracks.length)) m = { ...m, tracks };
+      else changed = true;
+    } else if (!m.live) changed = true;
+    if (m.genre) m.desc = artistsDesc(m.tracks);
+    return m;
+  });
+  if (changed) { S.state.mixCache = { kept: true, list: out.filter((m) => !m.live).map(({ id, tracks }) => ({ id, tracks })) }; saveState(['mixCache']); }
+  mixMem = out;
+  return out;
+}
+// "Refresh mix": a new set of songs for one mix (the rest stay as they are)
+export function refreshMix(id) {
+  S.state.mixGen = { ...(S.state.mixGen || {}), [id]: ((S.state.mixGen || {})[id] || 0) + 1 };
+  const fresh = buildMixes().find((m) => m.id === id);
+  const list = (S.state.mixCache?.list || []).filter((m) => m.id !== id);
+  if (fresh && !fresh.live) list.push({ id, tracks: fresh.tracks });
+  S.state.mixCache = { kept: true, list };
+  saveState(['mixCache', 'mixGen']);
+  mixMem = null;
+  return mixes().find((m) => m.id === id);
 }
 export const mix = (id) => mixes().find((m) => m.id === id) || madeLists().find((m) => m.id === id);
 
@@ -315,8 +336,7 @@ export const mix = (id) => mixes().find((m) => m.id === id) || madeLists().find(
 const songKeyOf = (t) => norm(t.t).replace(/\s*[([].*?[)\]]/g, '').replace(/[^a-z0-9]+/g, '') + '|' + t.ak;
 let madeMem = null;
 export function madeLists() {
-  const week = Math.floor(Date.now() / (7 * 864e5));
-  const sig = `${S.tracks.length}|${week}`;
+  const sig = `${S.tracks.length}|${S.hidden.size}|${S.state.playlists.length}`;
   if (madeMem && madeMem.sig === sig) return madeMem.list;
   const plays = S.state.plays, inPl = new Map();
   for (const p of S.state.playlists) for (const id of p.tracks) inPl.set(id, (inPl.get(id) || 0) + 1);
@@ -338,7 +358,7 @@ export function madeLists() {
     s.id = best.i; s.t = best; s.hits = s.albums.size;
     const onBestOf = vs.some((t) => /greatest|best of|\bhits\b|essential|collection|\bgold\b|anthology|singles/i.test(t.album?.name || ''));
     s.score = (s.hits - 1) * 4 + (onBestOf ? 3 : 0) + Math.min(s.plays, 30) + (s.liked ? 5 : 0) + s.pl * 2 + (live.test(best.t) ? -3 : 0);
-    s.tie = hashHue(s.k + week); // ties are broken in a fixed-but-random order (not A–Z), reshuffled weekly
+    s.tie = hashHue(s.k); // ties are broken in a fixed-but-random order (not A–Z) that never changes
   }
   const all = [...songs.values()];
   const byScore = (a, b) => b.score - a.score || b.hits - a.hits || a.tie - b.tie;
