@@ -18,6 +18,7 @@ const emit = (w) => { for (const f of P.listeners) f(w); };
 export const onPlayer = (f) => P.listeners.add(f);
 
 let retried = null;
+let failStreak = 0;
 let preloadedId = null, fading = false, counted = false, toastFn = () => {};
 export const setToast = (f) => { toastFn = f; };
 
@@ -245,7 +246,7 @@ function wire(d) {
   });
   d.addEventListener('ended', () => { if (d === cur() && !fading) next(true); });
   d.addEventListener('waiting', () => { if (d === cur()) { P.loading = true; emit('state'); } });
-  d.addEventListener('playing', () => { if (d === cur()) { P.loading = false; P.playing = true; emit('state'); } });
+  d.addEventListener('playing', () => { if (d === cur()) { failStreak = 0; P.loading = false; P.playing = true; emit('state'); } });
   d.addEventListener('pause', () => { if (d === cur() && !fading && !d.ended) { P.playing = false; emit('state'); } });
   d.addEventListener('error', () => {
     if (d !== cur() || !d.src) return;
@@ -255,13 +256,15 @@ function wire(d) {
       retried = failed;
       setTimeout(() => {
         if (P.current !== failed) return;
-        d.src = srcFor(failed) + '?r=' + Date.now(); d.load();
+        const u = srcFor(failed); d.src = u + (u.includes('?') ? '&' : '?') + 'r=' + Date.now(); d.load();
         d.addEventListener('loadedmetadata', () => { if (P.current === failed && at) d.currentTime = at; }, { once: true });
         if (P.playing) d.play().catch(() => {});
       }, 1200);
       return;
     }
     const t = S.byId.get(failed);
+    // several songs in a row failing means the connection is down, not the songs: stop instead of racing through the whole list
+    if (++failStreak >= 3) { failStreak = 0; P.playing = false; emit('state'); toastFn(S.status.mode === 'offline' ? 'You’re offline — play something you’ve downloaded, or try again when you’re connected' : 'Can’t reach your music right now — check your connection and press play to try again', 'offline'); return; }
     toastFn(`Couldn’t play “${t?.t || 'song'}” — ${S.status.mode === 'offline' ? 'you’re offline and it isn’t downloaded' : 'source unavailable'}`, 'offline');
     setTimeout(() => { if (P.current !== failed) return; const id = nextId(); if (id) { P.history.push(failed); load(id); } else pause(); }, 600);
   });

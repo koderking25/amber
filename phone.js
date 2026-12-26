@@ -363,6 +363,7 @@ async function checkUpdates(announce = false) {
   };
   $('#phone-gate')?.remove();
   await import('./app.js');
+  await import('./touch.js');
   if (location.hash === '' || location.hash === '#/') location.hash = '/home';
   pumpDownloads();
   for (const id of local.pins || []) if (!downloaded.has(id) && !dlQueue.includes(id)) dlQueue.push(id);
