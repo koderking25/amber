@@ -612,3 +612,5 @@ input[type=range].slider::-webkit-slider-thumb { -webkit-appearance: none; width
 .fp-art { position: relative; }
 .fp-art img.hi { position: absolute; inset: 0; opacity: 0; transition: opacity .25s ease; }
 .fp-art img.hi.ok { opacity: 1; }
+@keyframes metaIn { from { opacity: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; transform: none; } }
+#fullplayer .meta.meta-in { animation: metaIn .3s cubic-bezier(.2,.8,.2,1); }

@@ -306,16 +306,43 @@ function renderFull() {
   window.__skipDir = 0;
   paintGlow(al);
 }
+// next/previous while Now Playing is open: change only what differs (cover, words, heart) instead of
+// rebuilding the whole screen, so a skip is one smooth movement; the long Up Next list follows a moment later
+function updateFull() {
+  const t = S.byId.get(P.current), fp = $('#fullplayer');
+  if (!t || !$('#fp-art', fp)) return renderFull();
+  fpShown = P.current;
+  const al = t.album, art = $('#fp-art', fp);
+  art.innerHTML = al?.art ? `<img class="lo" src="art/${al.id}_s.jpg" alt=""><img class="hi" src="art/${al.id}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al);
+  art.style.transition = art.style.transform = art.style.opacity = '';
+  art.style.setProperty('--from', (window.__skipDir || 1) > 0 ? '40%' : '-40%');
+  art.classList.remove('art-in'); void art.offsetWidth; art.classList.add('art-in');
+  art.classList.toggle('paused', !P.playing);
+  window.__skipDir = 0;
+  const meta = $('.fp-title-row .meta', fp);
+  if (meta) {
+    meta.innerHTML = `<div class="fp-t">${esc(t.t)}</div><div class="fp-a"><a href="#/artist/${encodeURIComponent(t.ak)}" data-closefull>${esc(t.a)}</a> — <a href="#/album/${t.al}" data-closefull>${esc(al?.name || '')}</a></div>`;
+    meta.classList.remove('meta-in'); void meta.offsetWidth; meta.classList.add('meta-in');
+  }
+  const heart = $('.fp-title-row [data-like]', fp);
+  if (heart) { const on = S.likes.has(t.i); heart.dataset.like = t.i; heart.classList.toggle('on', on); heart.innerHTML = icon(on ? 'heartFill' : 'heart', 26); }
+  syncFullButtons(); updateTime();
+  clearTimeout(fpFill); fpFill = setTimeout(() => { const l = $('#fullplayer .fp-list'); if (fpOpen && l) l.innerHTML = fpTab === 'next' ? queueBody() : fpInfo(S.byId.get(P.current)); }, 380);
+  paintGlow(al, true);
+}
 // soft colour background behind Now Playing: the cover drawn at 12×12 pixels and stretched, which looks
 // like a heavy blur but costs nothing to draw (a live blur filter made the screen stutter)
-function paintGlow(al) {
+function paintGlow(al, cross = false) {
   const bg = $('#fullplayer .fp-bg'); if (!bg || !al?.art) return;
   const img = new Image(); img.src = `art/${al.id}_s.jpg`;
   img.decode().then(() => {
     if (!bg.isConnected) return;
     const c = document.createElement('canvas'); c.width = c.height = 12;
     const g = c.getContext('2d'); g.filter = 'saturate(1.6)'; g.drawImage(img, 0, 0, 12, 12);
-    c.className = 'fp-glow'; bg.replaceChildren(c);
+    c.className = 'fp-glow';
+    if (!cross) return bg.replaceChildren(c);
+    // crossfade from the old colours to the new ones
+    const old = [...bg.children]; bg.appendChild(c); setTimeout(() => old.forEach((o) => o.remove()), 700);
   }).catch(() => {});
 }
 // small updates without redrawing the whole big player
@@ -351,7 +378,7 @@ onPlayer((w) => {
     refreshPlaying();
     if (fpOpen) {
       // redraw whenever the song on screen isn't the one playing (a 'state' signal can arrive before 'track')
-      if (P.current !== fpShown) renderFull();
+      if (P.current !== fpShown) (fpShown ? updateFull() : renderFull());
       else syncFullButtons();
     }
     lastTrack = P.current;

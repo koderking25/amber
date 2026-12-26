@@ -177,7 +177,7 @@ body.phone button:active, body.phone .act-btn:active, body.phone .cbtn:active { 
 body.phone .play-fab:active { transform: scale(.94); }
 
 /* ---------------------------------------------------------------- Now Playing: slides up, background from the cover */
-body.phone #fullplayer { animation: fpUp .52s cubic-bezier(.32,.72,0,1); contain: layout paint style; backface-visibility: hidden; background: color-mix(in srgb, var(--mini, #3a3a3a) 70%, #000); will-change: transform; }
+body.phone #fullplayer { animation: fpUp .52s cubic-bezier(.32,.72,0,1); contain: layout paint style; backface-visibility: hidden; background: color-mix(in srgb, var(--mini, #3a3a3a) 70%, #000); will-change: transform; transition: background-color .6s ease; }
 body.phone #fullplayer.closing { animation: fpDown .38s cubic-bezier(.32,.72,0,1) forwards; pointer-events: none; }
 @keyframes fpUp { from { transform: translate3d(0, 100%, 0); } to { transform: translate3d(0, 0, 0); } }
 @keyframes fpDown { to { transform: translate3d(0, 100%, 0); } }
@@ -303,7 +303,9 @@ body.phone #toasts { bottom: calc(var(--tab-h) + var(--player-h) + 26px + var(--
 @keyframes fpRise { from { opacity: 0; transform: translate3d(0, 18px, 0); } to { opacity: 1; transform: none; } }
 body.phone #fullplayer.opening .fp-ctl { animation: fpRise .5s .08s cubic-bezier(.32,.72,0,1) backwards; }
 body.phone #fullplayer.opening .fp-right { animation: fpRise .5s .16s cubic-bezier(.32,.72,0,1) backwards; }
-body.phone #fullplayer.opening .fp-art:not(.art-in) { animation: fpRise .55s cubic-bezier(.32,.72,0,1) backwards; }
+/* the cover only fades in (no movement), so it never resizes after it appears; its paused size is set instantly while opening */
+@keyframes fpFadeIn { from { opacity: 0; } }
+body.phone #fullplayer.opening .fp-art:not(.art-in) { animation: fpFadeIn .35s ease-out backwards; transition: none; }
 /* the page behind dims as the sheet comes up */
 body.phone::before { content: ""; position: fixed; inset: 0 0 calc(-1 * var(--app-gap, 0px)); z-index: 99; background: #000; opacity: 0; pointer-events: none; transition: opacity .45s cubic-bezier(.32,.72,0,1); }
 body.phone.fp-on::before { opacity: var(--fpdim, .55); }
@@ -313,3 +315,29 @@ body.phone *, body.phone *::before, body.phone *::after { -webkit-backdrop-filte
 /* pictures fade in instead of popping */
 body.phone #view img { opacity: 0; transition: opacity .22s ease; }
 body.phone #view img.ld { opacity: 1; }
+/* while being dragged: rounded top like an iOS sheet, inside scrolling paused */
+body.phone #fullplayer.fp-dragging { border-radius: 14px 14px 0 0; overflow: hidden; }
+body.phone #fullplayer.fp-dragging .fp-inner { overflow: hidden; }
+
+/* ---- Spotify-style Now Playing, in Amber's colours ---- */
+/* background: the cover's colour fading down into the app's black (cross-fades when the song changes) */
+body.phone #fullplayer { background-color: color-mix(in srgb, var(--mini, #3a3a3a) 78%, #000); background-image: none; }
+body.phone #fullplayer .fp-bg { display: none; }
+body.phone #fullplayer .fp-shade { background: linear-gradient(180deg, rgba(18,18,18,0) 0%, rgba(18,18,18,.35) 38%, rgba(18,18,18,.92) 72%, #121212 100%); }
+/* the cover keeps one size, playing or paused (no shrink), with small corners and a soft shadow */
+body.phone #fullplayer .fp-art, body.phone #fullplayer .fp-art.paused { transform: none; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
+/* the big play button in Amber orange */
+body.phone #fullplayer .fp-btns .big { background: var(--accent, #ffb23f); color: #111 !important; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+body.phone #fullplayer .fp-btns .big:active { transform: scale(.92); opacity: 1; }
+/* scrubber grows a little while you drag it */
+body.phone #fullplayer .fp-ctl .bar .track { transition: height .12s ease; }
+body.phone #fullplayer .fp-ctl .bar .knob { transition: width .12s ease, height .12s ease; }
+body.phone #fullplayer .fp-ctl .bar.drag .track { height: 6px; }
+body.phone #fullplayer .fp-ctl .bar.drag .knob { width: 16px; height: 16px; }
+/* cards under the controls */
+body.phone #fullplayer .fp-right { background: rgba(255,255,255,.07); }
+/* ---- press feedback everywhere (quick scale-down, gentle release) ---- */
+body.phone .trow { transition: background .12s, transform .18s var(--ios); }
+body.phone .trow:active, body.phone .trow.pressing { transform: scale(.985); }
+body.phone .gtile:active, body.phone .gtile.pressing, body.phone .act-card:active { transform: scale(.97); }
+body.phone .act-card { transition: transform .18s var(--ios); }

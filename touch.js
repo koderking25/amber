@@ -118,40 +118,64 @@ document.addEventListener('touchstart', (e) => {
 }
 
 // ------------------------------------------------------------------ Now Playing: drag down to close
+// The sheet follows the finger exactly (drawn once per screen refresh), the page behind brightens as it
+// goes, and on release it carries on at the speed you flicked — or springs back if you didn't go far.
 {
-  let s = null;
+  let s = null, raf = 0;
+  const fpEl = () => $('#fullplayer');
+  const paint = () => {
+    raf = 0; if (!s?.on) return;
+    const y = s.dy >= 0 ? s.dy : s.dy / 4;                       // a little give if pulled upwards
+    s.fp.style.transform = `translate3d(0, ${y}px, 0)`;
+    document.body.style.setProperty('--fpdim', String(.55 * Math.max(0, 1 - y / innerHeight)));
+  };
   document.addEventListener('touchstart', (e) => {
-    const fp = e.target.closest('#fullplayer'); if (!fp || fp.hidden) return;
-    if (e.target.closest('.bar, input')) return;           // don't fight the progress bar
-    const inner = $('.fp-inner', fp);
-    if (inner && inner.scrollTop > 2) return;              // only when scrolled to the top
-    s = { y: e.touches[0].clientY, x: e.touches[0].clientX, fp, dy: 0, t0: Date.now() };
+    const fp = e.target.closest('#fullplayer'); if (!fp || fp.hidden || fp.classList.contains('closing') || e.touches.length !== 1) return;
+    if (e.target.closest('.bar, input, .fp-list')) return;       // progress/volume bars and the queue list keep their own gestures
+    const inner = $('.fp-inner', fp); if (inner && inner.scrollTop > 0) return;
+    const t = e.touches[0];
+    s = { fp, inner, y0: t.clientY, x0: t.clientX, dy: 0, on: false, dir: null, pts: [[t.clientY, e.timeStamp]] };
   }, { passive: true });
   document.addEventListener('touchmove', (e) => {
     if (!s) return;
-    s.dy = e.touches[0].clientY - s.y;
-    if (s.dy > 0 && s.dy > Math.abs(e.touches[0].clientX - s.x)) {
-      e.cancelable && e.preventDefault();
-      s.fp.style.transition = 'none'; s.fp.style.animation = 'none'; s.fp.style.transform = `translate3d(0, ${s.dy}px, 0)`;
-      s.fp.style.borderRadius = `${Math.min(s.dy / 4, 28)}px`;
-      document.body.classList.add('fp-drag'); document.body.style.setProperty('--fpdim', String(.55 * Math.max(0, 1 - s.dy / innerHeight)));
+    const t = e.touches[0], dy = t.clientY - s.y0, dx = t.clientX - s.x0;
+    if (!s.dir) {
+      if (Math.hypot(dx, dy) < 8) return;
+      s.dir = dy > 0 && dy > Math.abs(dx) * 1.2 ? 'down' : 'other';
+      if (s.dir !== 'down') { s = null; return; }
+      s.on = true; s.y0 = t.clientY; // start from here so the sheet doesn't jump by the dead zone
+      s.fp.classList.add('fp-dragging'); document.body.classList.add('fp-drag');
+      s.fp.style.animation = 'none'; s.fp.style.transition = 'none';
     }
+    e.cancelable && e.preventDefault();
+    s.dy = t.clientY - s.y0;
+    s.pts.push([t.clientY, e.timeStamp]); if (s.pts.length > 6) s.pts.shift();
+    if (!raf) raf = requestAnimationFrame(paint);
   }, { passive: false });
-  document.addEventListener('touchend', () => {
-    if (!s) return; const { fp, dy, t0 } = s; s = null;
-    document.body.classList.remove('fp-drag');
-    const v = dy / Math.max(1, Date.now() - t0);                         // px per ms
-    if (dy > 140 || (dy > 40 && v > 0.5)) {
+  const end = () => {
+    if (!s) return; const st = s; s = null; if (!st.on) return;
+    cancelAnimationFrame(raf); raf = 0;
+    const { fp } = st; document.body.classList.remove('fp-drag');
+    // speed over the last few moves, not the whole drag
+    const a = st.pts[0], b = st.pts[st.pts.length - 1], v = (b[0] - a[0]) / Math.max(1, b[1] - a[1]);   // px per ms
+    const y = Math.max(0, st.dy);
+    if ((y > innerHeight * 0.25 && v > -0.1) || (v > 0.8 && y > 40)) {
       suppressClick = Date.now() + 400;
-      const ms = Math.round(Math.max(160, Math.min(340, (innerHeight - dy) / Math.max(v, 1.6))));   // a hard flick closes faster
-      fp.style.transition = `transform ${ms}ms cubic-bezier(.2,.7,.3,1)`; fp.style.transform = 'translate3d(0, 100%, 0)';
+      const left = innerHeight - y, ms = Math.round(Math.max(170, Math.min(380, left / Math.max(v, 1.4))));
+      fp.style.transition = `transform ${ms}ms cubic-bezier(.2,.75,.3,1)`; fp.style.transform = 'translate3d(0, 100%, 0)';
       document.body.style.setProperty('--fpdim', '0');
-      setTimeout(() => { fp.classList.add('swiped'); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); setTimeout(() => { fp.classList.remove('swiped'); fp.style.transition = fp.style.transform = fp.style.borderRadius = fp.style.animation = ''; document.body.style.removeProperty('--fpdim'); }, 450); }, ms);
+      setTimeout(() => {
+        fp.classList.add('swiped'); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        setTimeout(() => { fp.classList.remove('swiped', 'fp-dragging'); fp.style.transition = fp.style.transform = fp.style.animation = ''; document.body.style.removeProperty('--fpdim'); }, 450);
+      }, ms);
     } else {
-      fp.style.transition = 'transform .45s cubic-bezier(.32,.72,0,1), border-radius .45s'; fp.style.transform = ''; fp.style.borderRadius = '';
-      document.body.style.removeProperty('--fpdim'); setTimeout(() => { fp.style.animation = ''; }, 460);
+      fp.style.transition = 'transform .45s cubic-bezier(.32,.72,0,1)'; fp.style.transform = 'translate3d(0, 0, 0)';
+      document.body.style.removeProperty('--fpdim');
+      setTimeout(() => { fp.classList.remove('fp-dragging'); fp.style.transition = fp.style.transform = fp.style.animation = ''; }, 460);
     }
-  }, { passive: true });
+  };
+  document.addEventListener('touchend', end, { passive: true });
+  document.addEventListener('touchcancel', end, { passive: true });
 }
 
 // ------------------------------------------------------------------ swipe from the left edge → back
@@ -340,6 +364,7 @@ new MutationObserver(() => rewrite($('#toasts'))).observe($('#toasts'), { childL
   onPlayer((w) => {
     if (w !== 'track' || P.current === lastId) return;
     const first = lastId == null; lastId = P.current; if (first) return;
+    const top = $('#fullplayer .fp-top b'); if (top && P.ctx?.name) top.textContent = P.ctx.name;
     const np = $('#player .np .meta'); if (!np) return;
     np.classList.remove('np-in'); void np.offsetWidth; np.classList.add('np-in');
   });
