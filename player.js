@@ -1,0 +1,478 @@
+// Amber — playback engine (two decks → gapless + crossfade)
+import { S, isAvail, recordPlay, recordContext, saveState, shuffleArr, logListen, savePosition, flushStateNow } from './store.js';
+
+const mk = () => { const a = new Audio(); a.preload = 'auto'; a.crossOrigin = 'anonymous'; return a; };
+const decks = [mk(), mk()];
+let active = 0;
+const cur = () => decks[active];
+const other = () => decks[1 - active];
+
+export const P = {
+  order: [], seq: [], pos: -1, up: [], history: [], ctx: null,
+  current: null, playing: false, shuffle: false, repeat: 'off',
+  volume: 0.8, muted: false, time: 0, duration: 0, loading: false, source: '',
+  rate: 1, loopA: null, loopB: null, sleep: null,
+  listeners: new Set(),
+};
+const emit = (w) => { for (const f of P.listeners) f(w); };
+export const onPlayer = (f) => P.listeners.add(f);
+
+let retried = null;
+let preloadedId = null, fading = false, counted = false, toastFn = () => {};
+export const setToast = (f) => { toastFn = f; };
+
+function applyVolume() {
+  const v = P.muted ? 0 : P.volume * P.volume; // perceptual curve
+  if (!fading) { cur().volume = v; other().volume = 0; }
+}
+
+// the phone app swaps in its own source (streams from OneDrive through its service worker)
+function srcFor(id) { return window.AmberSrc ? window.AmberSrc(id) : `/audio/${id}`; }
+
+// ---------------------------------------------------------------- Fresh Shuffle
+// Weighted random order that favours songs you haven't heard in a while, never repeats
+// until everything has played, skips songs you've hidden, and spreads out artists.
+export function smartShuffle(ids, firstId = null) {
+  const pool = ids.filter((id) => id !== firstId);
+  const visible = pool.filter((id) => !S.hidden.has(id));
+  const list = visible.length ? visible : pool;
+  let out;
+  if (S.state.settings?.freshShuffle === false) out = shuffleArr(list);
+  else {
+    const now = Date.now(), last = S.state.lastPlayed || {};
+    out = list.map((id) => {
+      const lp = last[id];
+      const days = lp ? Math.min(365, (now - lp) / 864e5) : 400;
+      const w = 1 + days;
+      return [Math.pow(Math.random(), 1 / w), id];
+    }).sort((a, b) => b[0] - a[0]).map((x) => x[1]);
+  }
+  // spread artists: avoid the same artist twice in a row
+  const art = (id) => S.byId.get(id)?.ak;
+  for (let i = 1; i < out.length; i++) {
+    if (art(out[i]) && art(out[i]) === art(out[i - 1])) {
+      for (let j = i + 1; j < Math.min(out.length, i + 12); j++) if (art(out[j]) !== art(out[i - 1])) { [out[i], out[j]] = [out[j], out[i]]; break; }
+    }
+  }
+  return firstId ? [firstId, ...out] : out;
+}
+
+let listenAcc = 0, listenStart = 0, listenId = null, lastTick = 0;
+function flushListen() { if (listenId) logListen(listenId, listenStart, listenAcc); listenId = null; listenAcc = 0; }
+function load(id, { autoplay = true, at = 0 } = {}) {
+  const t = S.byId.get(id); if (!t) return;
+  endFade(); retried = null;
+  flushListen(); listenId = id; listenStart = Date.now(); lastTick = 0;
+  P.loopA = P.loopB = null;
+  // long tracks (shows, mixes, 20-min jazz) resume where you stopped
+  const saved = S.state.positions?.[id];
+  if (!at && t.du > 600 && saved > 30 && saved < t.du - 30) { at = saved; toastFn(`Resuming at ${Math.floor(saved / 60)}:${String(Math.floor(saved % 60)).padStart(2, '0')}`); }
+  P.current = id; P.time = at; P.duration = t.du || 0; counted = false;
+  fading = false;
+  const d = cur();
+  other().pause();
+  if (preloadedId === id && other().src.endsWith(srcFor(id))) {
+    active = 1 - active; preloadedId = null;
+    cur().currentTime = at;
+  } else {
+    d.src = srcFor(id);
+    if (at) d.currentTime = at;
+  }
+  other().removeAttribute('src'); other().load(); preloadedId = null;
+  applyRate();
+  applyVolume();
+  if (autoplay) play(); else { P.playing = false; }
+  updateMediaSession(t);
+  emit('track');
+  prefetchAhead();
+  saveSession();
+}
+
+export function play() {
+  if (!P.current) { if (P.seq.length) return load(P.seq[Math.max(0, P.pos)]); return; }
+  P.loading = true; emit('state');
+  cur().play().then(() => { P.playing = true; P.loading = false; emit('state'); }).catch((e) => {
+    P.loading = false;
+    if (e.name !== 'AbortError') { P.playing = false; emit('state'); }
+  });
+}
+export function pause() { endFade(); cur().pause(); P.playing = false; emit('state'); saveSession(); }
+function saveEverythingNow() {
+  flushListen();
+  if (P.current) S.state.session = { seq: P.seq.slice(0, 3000), order: P.order.slice(0, 3000), pos: P.pos, up: P.up, ctx: P.ctx, current: P.current, time: Math.floor(cur().currentTime || 0), shuffle: P.shuffle, repeat: P.repeat, playing: P.playing, savedAt: Date.now() };
+  saveState(['session']); flushStateNow();
+  if (listenId === null && P.current && P.playing) { listenId = P.current; listenStart = Date.now(); }
+}
+addEventListener('pagehide', saveEverythingNow);
+addEventListener('beforeunload', saveEverythingNow);
+window.amberSaveNow = saveEverythingNow; // the Mac app calls this just before quitting
+setInterval(() => { if (listenAcc > 120) { const id = listenId; flushListen(); listenId = id; listenStart = Date.now(); } }, 60000);
+export function toggle() { P.playing ? pause() : play(); }
+
+function upcoming(n = 50) {
+  const out = [...P.up.map((x) => ({ id: x, user: true }))];
+  for (let i = P.pos + 1; i < P.seq.length && out.length < n; i++) out.push({ id: P.seq[i], user: false, idx: i });
+  if (P.repeat === 'all') for (let i = 0; i <= P.pos && out.length < n; i++) out.push({ id: P.seq[i], user: false, idx: i });
+  return out.slice(0, n);
+}
+export const getUpcoming = upcoming;
+
+function nextId(peek = false) {
+  let up = [...P.up], pos = P.pos;
+  for (let guard = 0; guard < P.seq.length + up.length + 2; guard++) {
+    let id;
+    if (up.length) id = up.shift();
+    else {
+      pos++;
+      if (pos >= P.seq.length && P.ctx?.type === 'surprise') { const more = surprisePicks(40); P.seq.push(...more); P.order.push(...more); }
+      else if (pos >= P.seq.length && P.ctx?.type === 'radio') { const more = radioPicks(P.radioSeed || [P.current], 30, P.seq); P.seq.push(...more); P.order.push(...more); }
+      else if (pos >= P.seq.length && P.repeat !== 'all' && !peek && S.state.settings?.autoplay !== false && P.current && P.ctx?.type !== 'stats') {
+        // Autoplay: the list ended, so keep the music going with similar songs from your library
+        const seed = [...P.seq.slice(-5)].filter(Boolean);
+        const more = radioPicks(seed, 30, P.seq);
+        if (more.length) {
+          P.radioSeed = seed;
+          P.ctx = { type: 'radio', id: 'auto', key: 'radio:auto', name: `Autoplay — more like ${P.ctx?.name || 'this'}` };
+          P.seq.push(...more); P.order.push(...more);
+          toastFn('Autoplay — keeping the music going with similar songs');
+        }
+      }
+      if (pos >= P.seq.length) { if (P.repeat === 'all' && P.seq.length) pos = 0; else return null; }
+      id = P.seq[pos];
+    }
+    if (isAvail(id)) {
+      if (!peek) { P.up = up; P.pos = pos; }
+      return id;
+    }
+  }
+  return null;
+}
+
+export function next(auto = false) {
+  if (auto && P.sleep?.mode === 'track') { cancelSleep(); pause(); cur().currentTime = 0; toastFn('Sleep timer — goodnight 🌙'); return; }
+  if (auto && P.sleep?.mode === 'album') {
+    const nxt = peekNext(); const a1 = S.byId.get(P.current)?.al, a2 = nxt && S.byId.get(nxt)?.al;
+    if (a1 !== a2) { cancelSleep(); pause(); toastFn('Sleep timer — goodnight 🌙'); return; }
+  }
+  if (auto && P.repeat === 'one') { cur().currentTime = 0; play(); return; }
+  const id = nextId();
+  if (!id) { pause(); cur().currentTime = 0; P.time = 0; emit('time'); return; }
+  if (P.current) P.history.push(P.current);
+  load(id);
+}
+export function prev() {
+  if (cur().currentTime > 3 || !P.history.length && P.pos <= 0) { cur().currentTime = 0; return; }
+  const id = P.history.pop();
+  if (id) {
+    // put current back in front of upcoming
+    const i = P.seq.indexOf(id, Math.max(0, P.pos - 1));
+    if (P.seq[P.pos - 1] === id) P.pos--;
+    else if (P.current) P.up.unshift(P.current);
+    load(id);
+  } else if (P.pos > 0) { P.pos--; load(P.seq[P.pos]); }
+}
+
+export function playList(rawIds, start = 0, ctx = null, opts = {}) {
+  const ids = rawIds.filter((id) => S.byId.has(id));
+  if (!ids.length) return;
+  // map the clicked row (index in the raw list) onto the filtered list, so stale entries can't shift it
+  if (start >= 0 && start < rawIds.length) start = rawIds.slice(0, start).filter((id) => S.byId.has(id)).length;
+
+  P.order = [...ids]; P.ctx = ctx; P.history = []; P.up = []; P.radioSeed = null;
+  if (opts.shuffle != null) P.shuffle = opts.shuffle;
+  let first = ids[start] ?? ids[0];
+  if (P.shuffle) {
+    const startId = start >= 0 && !opts.randomStart ? first : null;
+    P.seq = smartShuffle(ids, startId); P.pos = 0;
+  } else { P.seq = [...ids]; P.pos = Math.min(Math.max(0, start), ids.length - 1); }
+  if (!isAvail(P.seq[P.pos])) { const n = nextId(); if (!n) { toastFn('None of these songs are available right now', 'offline'); return; } }
+  recordContext(ctx);
+  load(P.seq[P.pos]);
+}
+function dropPreload() {
+  if (!preloadedId || fading) return;
+  preloadedId = null; const o = other(); o.removeAttribute('src'); o.load();
+}
+export function playNext(ids) { dropPreload(); P.up.unshift(...ids); if (!P.current) next(); emit('queue'); saveSession(); }
+export function addToQueue(ids) { dropPreload(); P.up.push(...ids); if (!P.current) next(); emit('queue'); saveSession(); }
+export function removeUpcoming(item) {
+  dropPreload();
+  if (item.user) { const i = P.up.indexOf(item.id); if (i >= 0) P.up.splice(i, 1); }
+  else if (item.idx != null) { P.seq.splice(item.idx, 1); if (item.idx < P.pos) P.pos--; }
+  emit('queue'); saveSession();
+}
+export function jumpTo(item) {
+  if (P.current) P.history.push(P.current);
+  if (item.user) { const i = P.up.indexOf(item.id); P.up.splice(0, i + 1); }
+  else { P.pos = item.idx; }
+  load(item.id);
+}
+export function clearQueue() { dropPreload(); P.up = []; emit('queue'); saveSession(); }
+
+export function toggleShuffle() {
+  dropPreload();
+  P.shuffle = !P.shuffle;
+  if (P.current && P.order.length) {
+    if (P.shuffle) { P.seq = smartShuffle(P.order, P.current); P.pos = 0; }
+    else { P.seq = [...P.order]; P.pos = Math.max(0, P.seq.indexOf(P.current)); }
+  }
+  emit('state'); emit('queue'); saveSession();
+}
+export function cycleRepeat() { dropPreload(); P.repeat = { off: 'all', all: 'one', one: 'off' }[P.repeat]; emit('state'); saveSession(); }
+export function seek(t) { if (!P.current) return; cur().currentTime = Math.max(0, Math.min(t, (P.duration || 1e9) - 0.25)); P.time = cur().currentTime; emit('time'); }
+export function seekBy(d) { seek(cur().currentTime + d); }
+export function setVolume(v) { P.volume = Math.max(0, Math.min(1, v)); P.muted = false; applyVolume(); emit('volume'); localStorage.setItem('amber.vol', P.volume); }
+export function toggleMute() { P.muted = !P.muted; applyVolume(); emit('volume'); }
+
+// ---------------------------------------------------------------- engine events
+function wire(d) {
+  d.addEventListener('timeupdate', () => {
+    if (d !== cur()) return;
+    const dt = d.currentTime - lastTick; lastTick = d.currentTime;
+    if (!d.paused && dt > 0 && dt < 2) listenAcc += dt / (P.rate || 1);
+    if (P.loopB != null && d.currentTime >= P.loopB) { d.currentTime = P.loopA || 0; lastTick = d.currentTime; }
+    const tr = S.byId.get(P.current);
+    if (tr?.du > 600 && Math.abs(d.currentTime - (S.state.positions?.[P.current] || 0)) > 10) savePosition(P.current, d.currentTime > tr.du - 30 ? null : d.currentTime);
+    P.time = d.currentTime;
+    if (isFinite(d.duration) && d.duration > 0) P.duration = d.duration;
+    emit('time');
+    if (!counted && (P.time > 30 || (P.duration && P.time > P.duration * 0.5))) { counted = true; const t = S.byId.get(P.current); if (t) recordPlay(t); }
+    const remain = P.duration - P.time;
+    const cf = +(S.state.settings?.crossfade || 0);
+    if (P.loopB != null) return;
+    if (remain < Math.max(20, cf + 8) && !preloadedId && P.repeat !== 'one') preloadNext();
+    if (cf > 0 && !fading && remain <= cf && remain > 0.3 && preloadedId) crossfade(cf);
+  });
+  d.addEventListener('ended', () => { if (d === cur() && !fading) next(true); });
+  d.addEventListener('waiting', () => { if (d === cur()) { P.loading = true; emit('state'); } });
+  d.addEventListener('playing', () => { if (d === cur()) { P.loading = false; P.playing = true; emit('state'); } });
+  d.addEventListener('pause', () => { if (d === cur() && !fading && !d.ended) { P.playing = false; emit('state'); } });
+  d.addEventListener('error', () => {
+    if (d !== cur() || !d.src) return;
+    const failed = P.current, at = d.currentTime || P.time || 0;
+    // a blip (Wi-Fi, server restart, expired OneDrive link): retry this song once from the same spot
+    if (retried !== failed) {
+      retried = failed;
+      setTimeout(() => {
+        if (P.current !== failed) return;
+        d.src = srcFor(failed) + '?r=' + Date.now(); d.load();
+        d.addEventListener('loadedmetadata', () => { if (P.current === failed && at) d.currentTime = at; }, { once: true });
+        if (P.playing) d.play().catch(() => {});
+      }, 1200);
+      return;
+    }
+    const t = S.byId.get(failed);
+    toastFn(`Couldn’t play “${t?.t || 'song'}” — ${S.status.mode === 'offline' ? 'you’re offline and it isn’t downloaded' : 'source unavailable'}`, 'offline');
+    setTimeout(() => { if (P.current !== failed) return; const id = nextId(); if (id) { P.history.push(failed); load(id); } else pause(); }, 600);
+  });
+}
+decks.forEach(wire);
+
+function preloadNext() {
+  const id = peekNext();
+  if (!id) return;
+  preloadedId = id;
+  const o = other(); o.src = srcFor(id); o.volume = 0; o.load();
+}
+function peekNext() {
+  if (P.repeat === 'one') return null;
+  const save = { up: [...P.up], pos: P.pos };
+  const id = nextId(true);
+  P.up = save.up; P.pos = save.pos;
+  return id;
+}
+
+let fadeFrom = null;
+function crossfade(sec) {
+  const from = cur(), to = other();
+  const target = P.muted ? 0 : P.volume * P.volume;
+  if (peekNext() !== preloadedId) { dropPreload(); return; }
+  const id = nextId();
+  if (!id) return;
+  fading = true; fadeFrom = from;
+  if (P.current) P.history.push(P.current);
+  flushListen(); listenId = id; listenStart = Date.now(); lastTick = 0;
+  to.currentTime = 0; to.volume = 0; to.play().catch(() => {});
+  active = 1 - active; preloadedId = null;
+  const t = S.byId.get(id);
+  P.current = id; P.duration = t.du || 0; P.time = 0; counted = false;
+  updateMediaSession(t); emit('track'); prefetchAhead(); saveSession();
+  const t0 = performance.now();
+  const step = () => {
+    const k = Math.min(1, (performance.now() - t0) / (sec * 1000));
+    to.volume = target * Math.sin(k * Math.PI / 2);
+    from.volume = target * Math.cos(k * Math.PI / 2);
+    if (fadeFrom !== from) return; // cancelled (pause / new song)
+    if (k < 1) requestAnimationFrame(step);
+    else { endFade(); }
+  };
+  requestAnimationFrame(step);
+}
+
+function endFade() {
+  if (!fadeFrom) return;
+  const f = fadeFrom; fadeFrom = null;
+  f.pause(); f.removeAttribute('src'); f.load(); fading = false; applyVolume();
+}
+
+function prefetchAhead() {
+  if (S.status.mode === 'ssd') return;
+  const ids = upcoming(3).map((x) => x.id);
+  if (ids.length) fetch('/api/prefetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- media keys / Now Playing
+function updateMediaSession(t) {
+  if (!('mediaSession' in navigator)) return;
+  const al = t.album;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: t.t, artist: t.a, album: al?.name || '',
+      artwork: al?.art ? [{ src: `${location.origin}/art/${al.id}.jpg`, sizes: '600x600', type: 'image/jpeg' }] : [],
+    });
+  } catch {}
+  window.webkit?.messageHandlers?.amber?.postMessage({ type: 'nowPlaying', title: t.t, artist: t.a, album: al?.name || '', art: al?.art ? `${location.origin}/art/${al.id}.jpg` : '', duration: t.du });
+}
+if ('mediaSession' in navigator) {
+  const ms = navigator.mediaSession;
+  const h = { play, pause, nexttrack: () => next(), previoustrack: prev, seekto: (e) => seek(e.seekTime), seekforward: () => seekBy(10), seekbackward: () => seekBy(-10) };
+  for (const [k, f] of Object.entries(h)) { try { ms.setActionHandler(k, f); } catch {} }
+}
+// Native bridge (Amber.app) calls these for media keys / Control Center
+window.amberRemote = { play, pause, toggle, next: () => next(), prev, seek };
+
+// ---------------------------------------------------------------- session persistence
+let sessT;
+function saveSession() {
+  clearTimeout(sessT);
+  sessT = setTimeout(() => {
+    S.state.session = { seq: P.seq.slice(0, 3000), order: P.order.slice(0, 3000), pos: P.pos, up: P.up, ctx: P.ctx, current: P.current, time: Math.floor(cur().currentTime || 0), shuffle: P.shuffle, repeat: P.repeat, playing: P.playing, savedAt: Date.now() };
+    saveState(['session']);
+  }, 800);
+}
+setInterval(() => { if (P.playing) saveSession(); }, 10000);
+
+export function restoreSession() {
+  const v = parseFloat(localStorage.getItem('amber.vol'));
+  if (!isNaN(v)) P.volume = v;
+  const s = S.state.session;
+  if (!s || !s.current || !S.byId.has(s.current)) { applyVolume(); return; }
+  const seq = s.seq || [];
+  Object.assign(P, { seq: seq.filter((id) => S.byId.has(id)), order: (s.order || seq).filter((id) => S.byId.has(id)), up: (s.up || []).filter((id) => S.byId.has(id)), ctx: s.ctx, shuffle: !!s.shuffle, repeat: s.repeat || 'off' });
+  const savedPos = s.pos >= 0 && s.pos < seq.length ? seq.slice(0, s.pos).filter((id) => S.byId.has(id)).length : -1;
+  P.pos = seq[s.pos] === s.current ? savedPos : (P.seq.indexOf(s.current) >= 0 ? P.seq.indexOf(s.current) : Math.max(0, savedPos));
+  load(s.current, { autoplay: false, at: s.time || 0 });
+  applyVolume();
+}
+
+
+// ---------------------------------------------------------------- Surprise Me
+export function surprisePicks(n) {
+  const pool = S.tracks;
+  const out = [], seen = new Set(P.seq.slice(-500));
+  for (let guard = 0; out.length < n && guard < n * 50; guard++) {
+    const t = pool[Math.floor(Math.random() * pool.length)];
+    if (!t || seen.has(t.i) || S.hidden.has(t.i) || !isAvail(t.i) || t.du < 45) continue;
+    seen.add(t.i); out.push(t.i);
+  }
+  return out;
+}
+export function surprise() {
+  const ids = surprisePicks(40);
+  if (!ids.length) { toastFn('Nothing is available to play right now', 'offline'); return null; }
+  P.shuffle = false;
+  playList(ids, 0, { type: 'surprise', id: 'all', key: 'surprise:all', name: 'Surprise Me' });
+  return S.byId.get(ids[0]);
+}
+
+// ---------------------------------------------------------------- Album shuffle (whole albums, in order)
+export function albumShuffle(albums, name = 'Album Shuffle') {
+  const list = shuffleArr(albums.filter((a) => a.tracks.some((id) => isAvail(id))));
+  if (!list.length) return toastFn('No albums available right now', 'offline');
+  P.shuffle = false;
+  playList(list.flatMap((a) => a.tracks), 0, { type: 'albumshuffle', id: 'x', key: 'albumshuffle:x', name });
+  toastFn(`Album shuffle — starting with “${list[0].name}”`);
+}
+
+// ---------------------------------------------------------------- Practice: speed & A-B loop
+function applyRate() { for (const d of decks) { d.preservesPitch = true; d.playbackRate = P.rate; } }
+export function setRate(r) { P.rate = Math.round(Math.max(0.5, Math.min(1.5, r)) * 100) / 100; applyRate(); emit('practice'); }
+export function setLoopPoint(which) {
+  const t = cur().currentTime;
+  if (which === 'A') { P.loopA = t; if (P.loopB != null && P.loopB <= t) P.loopB = null; }
+  else if (which === 'B') { if (P.loopA == null) P.loopA = 0; if (t > P.loopA + 0.5) P.loopB = t; }
+  emit('practice');
+}
+export function clearLoop() { P.loopA = P.loopB = null; emit('practice'); }
+
+// ---------------------------------------------------------------- Sleep timer (fades out gently)
+let sleepT = null;
+export function setSleep(mode, minutes) {
+  cancelSleep(true);
+  if (mode === 'time') {
+    P.sleep = { mode, at: Date.now() + minutes * 60e3 };
+    sleepT = setInterval(() => {
+      const left = P.sleep.at - Date.now();
+      if (left <= 20000 && left > 0 && P.playing) { fading = true; cur().volume = (P.muted ? 0 : P.volume * P.volume) * (left / 20000); }
+      if (left <= 0) { pause(); fading = false; cancelSleep(); applyVolume(); toastFn('Sleep timer — goodnight 🌙'); }
+      emit('sleep');
+    }, 500);
+  } else P.sleep = { mode };
+  emit('sleep');
+}
+export function cancelSleep(silent) { clearInterval(sleepT); sleepT = null; if (fading && P.sleep?.mode === 'time') { fading = false; applyVolume(); } P.sleep = null; if (!silent) emit('sleep'); }
+
+
+// ---------------------------------------------------------------- Radio: similar songs from your own library
+// Scores every song against the seed (artist, genre, era, collection) and picks a varied, weighted-random set.
+export function radioPicks(seedIds, n = 30, exclude = []) {
+  const seeds = seedIds.map((id) => S.byId.get(id)).filter(Boolean);
+  if (!seeds.length) return [];
+  const skip = new Set(exclude.slice(-400)); for (const t of seeds) skip.add(t.i);
+  const artists = new Map(), genres = new Map(), albums = new Set(seeds.map((t) => t.al));
+  for (const t of seeds) { artists.set(t.ak, (artists.get(t.ak) || 0) + 1); if (t.g) genres.set(t.g, (genres.get(t.g) || 0) + 1); }
+  const years = seeds.map((t) => t.y).filter(Boolean); const yr = years.length ? years.reduce((a, b) => a + b, 0) / years.length : 0;
+  const colls = new Set(seeds.map((t) => t.c));
+  const scored = [];
+  for (const t of S.tracks) {
+    if (skip.has(t.i) || S.hidden.has(t.i) || !colls.has(t.c) || t.du < 45) continue;
+    const sameArtist = artists.has(t.ak) && !/^various/.test(t.ak), sameGenre = t.g && genres.has(t.g);
+    if (!sameArtist && !sameGenre) continue; // must share the artist or the genre — a matching year alone isn't "similar"
+    let sc = 0;
+    if (sameArtist) sc += 2.2;
+    if (sameGenre) sc += 2 * (genres.get(t.g) / seeds.length) + 0.6;
+    if (yr && t.y) { const dy = Math.abs(t.y - yr); sc += dy <= 3 ? 1.4 : dy <= 8 ? 0.7 : dy > 20 ? -0.5 : 0; }
+    if (albums.has(t.al)) sc -= 0.8;
+    if (S.likes.has(t.i)) sc += 0.6;
+    if (sc > 1.2 && isAvail(t.i)) scored.push([Math.pow(Math.random(), 1 / sc), t]);
+  }
+  scored.sort((a, b) => b[0] - a[0]);
+  const out = [], perArtist = new Map();
+  for (const [, t] of scored) {
+    const c = perArtist.get(t.ak) || 0;
+    if (c >= Math.max(2, Math.ceil(n / 8))) continue;
+    perArtist.set(t.ak, c + 1); out.push(t.i);
+    if (out.length >= n) break;
+  }
+  // Untagged music (no genre, one-off artists): fill up with songs from the same era, then anything, so it never just stops
+  if (out.length < Math.min(10, n)) {
+    const have = new Set(out);
+    const pool = S.tracks.filter((t) => !skip.has(t.i) && !have.has(t.i) && !S.hidden.has(t.i) && colls.has(t.c) && t.du >= 45 && isAvail(t.i));
+    const near = yr ? pool.filter((t) => t.y && Math.abs(t.y - yr) <= 6) : [];
+    for (const t of [...shuffleArr(near), ...shuffleArr(pool)]) { if (out.length >= n) break; if (!have.has(t.i)) { have.add(t.i); out.push(t.i); } }
+  }
+  // spread artists apart
+  for (let i = 1; i < out.length; i++) if (S.byId.get(out[i]).ak === S.byId.get(out[i - 1]).ak) { const j = out.findIndex((x, k) => k > i && S.byId.get(x).ak !== S.byId.get(out[i - 1]).ak); if (j > 0) [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+export function startRadio(seedIds, name) {
+  const t = S.byId.get(seedIds[0]);
+  const picks = radioPicks(seedIds, 40);
+  const first = seedIds.length === 1 ? [seedIds[0]] : [];
+  const ids = [...first, ...picks];
+  if (!ids.length) return toastFn('Couldn’t find similar songs right now', 'offline');
+  P.shuffle = false;
+  playList(ids, 0, { type: 'radio', id: seedIds[0], key: 'radio:' + seedIds[0], name: name || `${t?.t || 'Song'} Radio` });
+  P.radioSeed = seedIds.slice(0, 20);
+  toastFn(`📻 ${name || (t?.t + ' Radio')} — similar songs from your library`);
+}

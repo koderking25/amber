@@ -1,0 +1,416 @@
+// Amber — library model, user state, search, mixes
+export const S = {
+  ready: false, tracks: [], byId: new Map(), albums: [], albumById: new Map(),
+  artists: [], artistByKey: new Map(), genres: [], collections: {},
+  state: { likes: [], playlists: [], plays: {}, lastPlayed: {}, recent: [], pins: [], settings: {} },
+  likes: new Set(), pins: new Set(), pinsDone: new Set(),
+  status: { mode: 'ssd', ssd: true, cloud: {} }, avail: { all: true, set: null, except: null },
+  listeners: new Set(),
+};
+
+export const emit = (what) => { for (const fn of S.listeners) fn(what); };
+export const on = (fn) => S.listeners.add(fn);
+
+export const norm = (s) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export const primaryArtist = (a) => (a || '').split(/\s+(?:feat\.?|ft\.?|featuring|avec|with|vs\.?|x)\s+|\s*;\s*|\s+\/\s+/i)[0].trim();
+export const artistKey = (a) => norm(primaryArtist(a)).replace(/^the\s+/, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const MUSIC = 'music';
+
+export async function loadLibrary() {
+  const r = await fetch('/api/library');
+  const lib = await r.json();
+  if (lib.empty) { S.ready = false; S.empty = true; return; }
+  S.collections = lib.collections;
+  S.tracks = lib.tracks;
+  S.byId = new Map(S.tracks.map((t) => [t.i, t]));
+  S.albums = lib.albums;
+  S.albumById = new Map(S.albums.map((a) => [a.id, a]));
+  for (const t of S.tracks) {
+    t.album = S.albumById.get(t.al);
+    t.pa = primaryArtist(t.a);
+    t.ak = artistKey(t.a);
+    t.q = norm(`${t.t} ${t.a} ${t.album?.name || ''}`);
+  }
+  for (const a of S.albums) {
+    a.q = norm(`${a.name} ${a.artist}`);
+    a.duration = a.tracks.reduce((n, id) => n + (S.byId.get(id)?.du || 0), 0);
+    a.ak = artistKey(a.artist);
+  }
+  // Artists (music only, so podcasts/sfx don't clutter)
+  const arts = new Map();
+  for (const t of S.tracks) {
+    if (t.c !== MUSIC || !t.ak || /^(unknown artist|various artists?|various|va)$/i.test(t.pa)) continue;
+    let a = arts.get(t.ak);
+    if (!a) { a = { key: t.ak, name: t.pa, tracks: [], albums: new Set(), names: new Map() }; arts.set(t.ak, a); }
+    a.tracks.push(t.i); a.albums.add(t.al);
+    a.names.set(t.pa, (a.names.get(t.pa) || 0) + 1);
+  }
+  for (const al of S.albums) if (al.c === MUSIC && arts.has(al.ak)) arts.get(al.ak).albums.add(al.id);
+  S.artists = [...arts.values()].map((a) => {
+    a.name = [...a.names.entries()].sort((x, y) => y[1] - x[1])[0][0];
+    a.albums = [...a.albums].map((id) => S.albumById.get(id)).filter(Boolean);
+    a.own = a.albums.filter((al) => al.ak === a.key);
+    const withArt = (a.own.find((x) => x.art) || a.albums.find((x) => x.art));
+    a.art = withArt ? withArt.id : null;
+    a.q = norm(a.name);
+    delete a.names;
+    return a;
+  }).sort((x, y) => x.name.localeCompare(y.name));
+  S.artistByKey = new Map(S.artists.map((a) => [a.key, a]));
+  // Genres
+  const g = new Map();
+  for (const t of S.tracks) if (t.g && t.c === MUSIC) { if (!g.has(t.g)) g.set(t.g, []); g.get(t.g).push(t.i); }
+  S.genres = [...g.entries()].map(([name, ids]) => ({ name, tracks: ids })).filter((x) => x.tracks.length >= 10).sort((a, b) => b.tracks.length - a.tracks.length);
+  S.ready = true;
+}
+
+export async function loadState() {
+  const st = await (await fetch('/api/state')).json();
+  st.history ||= []; st.hidden ||= []; st.positions ||= {}; st.settings ||= {};
+  S.state = st;
+  S.likes = new Set(st.likes);
+  S.pins = new Set(st.pins);
+  S.hidden = new Set(st.hidden);
+}
+S.hidden = new Set();
+export function toggleHidden(ids, hide) {
+  for (const id of ids) hide ? S.hidden.add(id) : S.hidden.delete(id);
+  S.state.hidden = [...S.hidden]; saveState(['hidden']); emit('hidden');
+}
+// listening log: [trackId, startedAt(ms), secondsListened]
+export function logListen(id, startedAt, secs) {
+  if (!id || secs < 5) return;
+  const row = [id, startedAt, Math.round(secs)];
+  S.state.history.push(row);
+  if (S.state.history.length > 120000) S.state.history.splice(0, S.state.history.length - 120000);
+  pendingHistory.push(row); // only new rows are sent; the server appends them
+  saveState([]);
+}
+export function savePosition(id, t) {
+  if (t == null) delete S.state.positions[id]; else S.state.positions[id] = Math.floor(t);
+  saveState(['positions']);
+}
+let saveT, pendingKeys = [];
+let pendingHistory = [];
+function buildBody() {
+  const keys = pendingKeys, hist = pendingHistory;
+  if (!keys.length && !hist.length) return null;
+  const b = {}; for (const k of keys) b[k] = S.state[k];
+  if (hist.length) b.historyAppend = hist;
+  pendingKeys = []; pendingHistory = [];
+  return { b, keys, hist };
+}
+export function saveState(keys = ['likes', 'playlists', 'plays', 'lastPlayed', 'recent', 'settings', 'session']) {
+  pendingKeys = [...new Set([...pendingKeys, ...keys])];
+  clearTimeout(saveT);
+  saveT = setTimeout(() => {
+    const x = buildBody(); if (!x) return;
+    fetch('/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(x.b) })
+      .then((r) => { if (!r.ok) throw new Error(r.status); })
+      .catch(() => { // server restarting? keep the changes and try again shortly
+        pendingKeys = [...new Set([...x.keys, ...pendingKeys])]; pendingHistory = [...x.hist, ...pendingHistory];
+        clearTimeout(saveT); saveT = setTimeout(() => saveState([]), 3000);
+      });
+  }, 300);
+}
+// Called when the window closes: send everything right now (keepalive survives the page going away)
+export function flushStateNow() {
+  clearTimeout(saveT);
+  const x = buildBody(); if (!x) return;
+  try { fetch('/api/state', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(x.b), keepalive: true }); } catch {}
+}
+
+export async function refreshStatus() {
+  try {
+    const st = await (await fetch('/api/status')).json();
+    const prevMode = S.status.mode;
+    // likes/playlists changed outside this window (merged from the phone): pick them up
+    if (S.stateRev != null && st.stateRev != null && st.stateRev !== S.stateRev) reloadShared();
+    S.stateRev = st.stateRev;
+    S.status = st;
+    if (st.mode !== prevMode || !S.availLoaded) await refreshAvail();
+    emit('status');
+  } catch {}
+}
+async function reloadShared() {
+  try {
+    const st = await (await fetch('/api/state')).json();
+    for (const k of ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden']) if (k in st) S.state[k] = st[k];
+    S.likes = new Set(S.state.likes); S.hidden = new Set(S.state.hidden || []);
+    emit('likes'); emit('playlists'); emit('hidden');
+  } catch {}
+}
+export async function refreshAvail() {
+  const a = await (await fetch('/api/available')).json();
+  S.avail = { all: a.all, set: a.ids ? new Set(a.ids) : null, except: a.except ? new Set(a.except) : null };
+  S.availLoaded = true;
+  emit('avail');
+}
+export const isAvail = (id) => S.avail.all ? !(S.avail.except?.has(id)) : !!S.avail.set?.has(id);
+
+// ---------------------------------------------------------------- likes / playlists / pins
+export function toggleLike(id) {
+  if (S.likes.has(id)) S.likes.delete(id); else S.likes.add(id);
+  S.state.likes = [...S.likes];
+  saveState(['likes']); emit('likes');
+  return S.likes.has(id);
+}
+const uid = () => Math.random().toString(36).slice(2, 10);
+export function createPlaylist(name, tracks = []) {
+  const pl = { id: uid(), name: name || `My Playlist #${S.state.playlists.length + 1}`, tracks: [...tracks], created: Date.now(), updated: Date.now(), desc: '' };
+  S.state.playlists.unshift(pl); saveState(['playlists']); emit('playlists');
+  return pl;
+}
+export const playlist = (id) => S.state.playlists.find((p) => p.id === id);
+export function addToPlaylist(id, tracks) {
+  const pl = playlist(id); if (!pl) return 0;
+  const have = new Set(pl.tracks); const add = tracks.filter((t) => !have.has(t));
+  pl.tracks.push(...add); pl.updated = Date.now(); saveState(['playlists']); emit('playlists');
+  return add.length;
+}
+export function removeFromPlaylist(id, idx) {
+  const pl = playlist(id); if (!pl) return;
+  pl.tracks.splice(idx, 1); pl.updated = Date.now(); saveState(['playlists']); emit('playlists');
+}
+export function renamePlaylist(id, name, desc) {
+  const pl = playlist(id); if (!pl) return;
+  if (name != null) pl.name = name; if (desc != null) pl.desc = desc; saveState(['playlists']); emit('playlists');
+}
+export function deletePlaylist(id) {
+  S.state.playlists = S.state.playlists.filter((p) => p.id !== id); saveState(['playlists']); emit('playlists');
+}
+export function movePlaylistTrack(id, from, to) {
+  const pl = playlist(id); if (!pl) return;
+  const [x] = pl.tracks.splice(from, 1); pl.tracks.splice(to, 0, x); saveState(['playlists']); emit('playlists');
+}
+export async function setPinned(ids, pinned) {
+  for (const id of ids) pinned ? S.pins.add(id) : S.pins.delete(id);
+  S.state.pins = [...S.pins]; emit('pins');
+  await fetch('/api/pin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, pinned }) });
+  refreshPins();
+}
+export async function refreshPins() {
+  try {
+    const r = await (await fetch('/api/pins')).json();
+    S.pins = new Set(r.pins); S.pinsDone = new Set(r.done); S.pinsQueued = r.queued.length + r.active;
+    emit('pins');
+    if (S.pinsQueued) setTimeout(refreshPins, 2000);
+  } catch {}
+}
+export const pinState = (ids) => {
+  if (!ids.length) return 'none';
+  let p = 0, d = 0; for (const id of ids) { if (S.pins.has(id)) p++; if (S.pinsDone.has(id)) d++; }
+  if (p < ids.length) return 'none';
+  return d === ids.length ? 'done' : 'progress';
+};
+
+// ---------------------------------------------------------------- plays & recents
+export function recordPlay(t) {
+  S.state.plays[t.i] = (S.state.plays[t.i] || 0) + 1;
+  S.state.lastPlayed[t.i] = Date.now();
+  saveState(['plays', 'lastPlayed']);
+}
+export function recordContext(ctx) {
+  if (!ctx || !ctx.type || ctx.type === 'queue' || ctx.type === 'search' || ctx.type === 'songs') return;
+  const r = S.state.recent.filter((x) => !(x.type === ctx.type && x.id === ctx.id));
+  r.unshift({ type: ctx.type, id: ctx.id, ts: Date.now() });
+  S.state.recent = r.slice(0, 40); saveState(['recent']); emit('recent');
+}
+
+// ---------------------------------------------------------------- search
+export function search(q, limit = 50) {
+  const nq = norm(q).trim();
+  if (!nq) return null;
+  const words = nq.split(/\s+/);
+  const score = (hay, name) => {
+    let s = 0;
+    for (const w of words) {
+      const i = hay.indexOf(w);
+      if (i < 0) return 0;
+      s += i === 0 ? 6 : hay[i - 1] === ' ' ? 4 : 1;
+    }
+    if (name === nq) s += 30; else if (name.startsWith(nq)) s += 12;
+    return s;
+  };
+  const top = (arr, getHay, getName, n, boost = () => 0) => {
+    const out = [];
+    for (const x of arr) { const s = score(getHay(x), getName(x)); if (s) out.push([s + boost(x), x]); }
+    out.sort((a, b) => b[0] - a[0]);
+    return out.slice(0, n);
+  };
+  const plays = S.state.plays;
+  const songs = top(S.tracks, (t) => t.q, (t) => norm(t.t), limit, (t) => Math.min(8, (plays[t.i] || 0)) + (S.likes.has(t.i) ? 4 : 0));
+  const artists = top(S.artists, (a) => a.q, (a) => a.q, 12, (a) => Math.min(10, a.tracks.length / 20));
+  const albums = top(S.albums, (a) => a.q, (a) => norm(a.name), 18, (a) => (a.art ? 2 : 0));
+  // your playlists match by name or by a song inside them; Amber's playlists by name
+  const plHay = (p) => norm(p.name + ' ' + (p.desc || '')) + ' \u0001 ' + p.tracks.map((id) => S.byId.get(id)?.q || '').join(' ');
+  const mine = top(S.state.playlists, (p) => norm(p.name), (p) => norm(p.name), 8, () => 3);
+  const inside = nq.length >= 3 ? S.state.playlists.filter((p) => !mine.some((m) => m[1] === p) && words.every((w) => plHay(p).includes(w))).map((p) => [1, p]) : [];
+  const made = top([...mixes(), ...madeLists()], (m) => norm(m.name), (m) => norm(m.name), 10, (m) => (m.style === 'thisis' ? 2 : 0));
+  const playlists = [...mine, ...made, ...inside].slice(0, 14);
+  const cand = [
+    artists[0] && { kind: 'artist', s: artists[0][0] + 3, x: artists[0][1] },
+    albums[0] && { kind: 'album', s: albums[0][0] + 1, x: albums[0][1] },
+    songs[0] && { kind: 'song', s: songs[0][0], x: songs[0][1] },
+    playlists[0] && { kind: 'playlist', s: playlists[0][0] + 2, x: playlists[0][1] },
+  ].filter(Boolean).sort((a, b) => b.s - a.s);
+  return { top: cand[0] || null, songs: songs.map((x) => x[1]), artists: artists.map((x) => x[1]), albums: albums.map((x) => x[1]), playlists: playlists.map((x) => x[1]) };
+}
+
+// ---------------------------------------------------------------- mixes ("Made for you")
+function seeded(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+export function shuffleArr(arr, rnd = Math.random) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+export const daySeed = () => { const d = new Date(); return d.getFullYear() * 1000 + d.getMonth() * 40 + d.getDate(); };
+const MIX_COLORS = ['#ff8a3d', '#e94e77', '#7b61ff', '#2bb6a3', '#3d8bff', '#d4a017', '#c2417a', '#4caf50'];
+
+// Mixes are generated once per day and saved, so they never change under you
+// (not on restart, not as play counts change).
+const slug = (x) => norm(x).replace(/[^a-z0-9]+/g, '-');
+let mixMem = null;
+export function mixes() {
+  const day = daySeed();
+  if (mixMem && mixMem.day === day) return mixMem.list;
+  const saved = S.state.mixCache;
+  if (saved && saved.day === day && saved.list?.length) {
+    mixMem = { day, list: saved.list.map((m) => ({ ...m, tracks: m.tracks.filter((id) => S.byId.has(id)) })) };
+    return mixMem.list;
+  }
+  const plays = S.state.plays;
+  const ok = (id) => !S.hidden.has(id);
+  const out = [];
+  // On Repeat (snapshot for today)
+  const onRepeat = Object.entries(plays).sort((a, b) => b[1] - a[1]).map((x) => x[0]).filter((id) => S.byId.has(id) && ok(id)).slice(0, 50);
+  if (onRepeat.length >= 8) out.push({ id: 'repeat', name: 'On Repeat', kind: 'Mix', tracks: onRepeat, color: '#ffb23f', desc: 'The songs you can\u2019t stop playing' });
+  // Forgotten favourites: loved once, not heard in 60+ days
+  const cutoff = Date.now() - 60 * 864e5;
+  const forgotten = Object.entries(plays).filter(([id, n]) => n >= 3 && (S.state.lastPlayed[id] || 0) < cutoff && S.byId.has(id) && ok(id)).map((x) => x[0]);
+  if (forgotten.length >= 10) out.push({ id: 'forgotten', name: 'Forgotten Favourites', kind: 'Mix', tracks: shuffleArr(forgotten, seeded(day + 3)).slice(0, 50), color: '#c2417a', desc: 'Songs you used to love and haven\u2019t heard in months' });
+  // One mix per big genre — fixed id per genre, seeded per genre+day
+  S.genres.slice(0, 8).forEach((g, i) => {
+    const rnd = seeded(day * 31 + hashHue(g.name) * 7919);
+    const pick = shuffleArr(g.tracks.filter(ok), rnd).slice(0, 50);
+    const arts = [...new Set(pick.map((id) => S.byId.get(id)?.pa))].slice(0, 3);
+    out.push({ id: 'g-' + slug(g.name), name: `${g.name} Mix`, kind: 'Daily Mix', tracks: pick, color: MIX_COLORS[hashHue(g.name) % MIX_COLORS.length], desc: arts.join(', ') + ' and more' });
+  });
+  for (const d of [1950, 1960, 1970, 1980, 1990, 2000, 2010]) {
+    const ids = S.tracks.filter((t) => t.c === MUSIC && t.y >= d && t.y < d + 10 && ok(t.i)).map((t) => t.i);
+    if (ids.length >= 30) out.push({ id: 'dec' + d, name: `${String(d).slice(2)}s Mix`, kind: 'Decade', tracks: shuffleArr(ids, seeded(day + d)).slice(0, 60), color: MIX_COLORS[(d / 10) % MIX_COLORS.length], desc: `The best of the ${d}s from your shelves` });
+  }
+  const unplayed = S.tracks.filter((t) => t.c === MUSIC && !plays[t.i] && ok(t.i));
+  out.push({ id: 'discover', name: 'Rediscover', kind: 'Mix', tracks: shuffleArr(unplayed, seeded(day + 11)).slice(0, 60).map((t) => t.i), color: '#7b61ff', desc: 'Songs from your CDs you\u2019ve never played in Amber \u2014 new every day' });
+  S.state.mixCache = { day, list: out };
+  saveState(['mixCache']);
+  mixMem = { day, list: out };
+  return out;
+}
+export const mix = (id) => mixes().find((m) => m.id === id) || madeLists().find((m) => m.id === id);
+
+// ---------------------------------------------------------------- playlists by Amber
+// "This Is", genre Essentials, Greatest Hits, Recently Added, Replay. Built from what you
+// own: a song that turns up on several of your CDs (best-ofs, compilations) counts as a hit.
+const songKeyOf = (t) => norm(t.t).replace(/\s*[([].*?[)\]]/g, '').replace(/[^a-z0-9]+/g, '') + '|' + t.ak;
+let madeMem = null;
+export function madeLists() {
+  const week = Math.floor(Date.now() / (7 * 864e5));
+  const sig = `${S.tracks.length}|${week}`;
+  if (madeMem && madeMem.sig === sig) return madeMem.list;
+  const plays = S.state.plays, inPl = new Map();
+  for (const p of S.state.playlists) for (const id of p.tracks) inPl.set(id, (inPl.get(id) || 0) + 1);
+  // one entry per song, however many CDs it is on
+  const songs = new Map();
+  for (const t of S.tracks) {
+    if (t.c !== MUSIC || S.hidden.has(t.i) || /^track \d+$/i.test(t.t) || /bpm[_ ]?\d|_[a-g][♭#b]?_(major|minor)|\bstems?\b|\bbacking track\b/i.test(t.t)) continue;
+    const k = songKeyOf(t);
+    let s = songs.get(k);
+    if (!s) songs.set(k, (s = { k, ids: [], albums: new Set(), plays: 0, liked: false, pl: 0 }));
+    s.ids.push(t.i); s.albums.add(t.al);
+    s.plays += plays[t.i] || 0; s.liked ||= S.likes.has(t.i); s.pl += inPl.get(t.i) || 0;
+  }
+  const live = /\b(live|demo|remix|instrumental|karaoke|edit)\b/i;
+  for (const s of songs.values()) {
+    // play the studio version from the artist's own album when there is one
+    const vs = s.ids.map((id) => S.byId.get(id));
+    const best = vs.find((t) => !live.test(t.t) && t.album?.ak === t.ak) || vs.find((t) => !live.test(t.t)) || vs[0];
+    s.id = best.i; s.t = best; s.hits = s.albums.size;
+    const onBestOf = vs.some((t) => /greatest|best of|\bhits\b|essential|collection|\bgold\b|anthology|singles/i.test(t.album?.name || ''));
+    s.score = (s.hits - 1) * 4 + (onBestOf ? 3 : 0) + Math.min(s.plays, 30) + (s.liked ? 5 : 0) + s.pl * 2 + (live.test(best.t) ? -3 : 0);
+    s.tie = hashHue(s.k + week); // ties are broken in a fixed-but-random order (not A–Z), reshuffled weekly
+  }
+  const all = [...songs.values()];
+  const byScore = (a, b) => b.score - a.score || b.hits - a.hits || a.tie - b.tie;
+  // spread a ranked list so the same album/artist doesn't come up twice in a row
+  const interleave = (ranked, keyFn, lead = 5) => {
+    const out = ranked.slice(0, lead), rest = ranked.slice(lead);
+    while (rest.length) {
+      const last = out.length ? keyFn(out[out.length - 1]) : null;
+      const i = rest.findIndex((x) => keyFn(x) !== last);
+      out.push(...rest.splice(i < 0 ? 0 : i, 1));
+    }
+    return out;
+  };
+  const pickCapped = (ranked, keyFn, cap, n) => {
+    const used = new Map(), out = [];
+    for (const s of ranked) { const k = keyFn(s); if ((used.get(k) || 0) >= cap) continue; used.set(k, (used.get(k) || 0) + 1); out.push(s); if (out.length >= n) break; }
+    return out;
+  };
+  const out = [];
+  // This Is [artist]
+  const byArtist = new Map();
+  for (const s of all) { const a = s.t.ak; if (a) (byArtist.get(a) || byArtist.set(a, []).get(a)).push(s); }
+  for (const ar of S.artists) {
+    const list = byArtist.get(ar.key) || [];
+    if (list.length < 15 || !ar.own.length) continue;
+    const ranked = list.sort(byScore);
+    const n = Math.max(15, Math.min(40, Math.round(list.length * 0.25)));
+    // at least one from every album first, then the best of the rest, max 4 per album
+    const firsts = [], seen = new Set();
+    for (const s of ranked) if (!seen.has(s.t.al)) { seen.add(s.t.al); firsts.push(s); }
+    const cap = Math.max(4, Math.ceil(n / Math.max(1, seen.size)));
+    const picked = pickCapped([...new Set([...firsts.slice(0, Math.ceil(n / 2)), ...ranked])], (s) => s.t.al, cap, n);
+    const uniq = [...new Set(picked)].sort(byScore);
+    const tracks = interleave(uniq, (s) => s.t.al).map((s) => s.id);
+    out.push({ id: 'this-' + slug(ar.key), name: `This Is ${ar.name}`, kind: 'This Is', style: 'thisis', artist: ar.key, tracks,
+      color: `hsl(${hashHue(ar.key)} 55% 42%)`, desc: `This is ${ar.name}. The essential tracks, all in one playlist.`, weight: list.length + ranked.slice(0, 10).reduce((n, s) => n + s.plays, 0) * 3 });
+  }
+  // [Genre] Essentials
+  for (const g of S.genres.slice(0, 16)) {
+    const gs = all.filter((s) => s.t.g === g.name).sort(byScore);
+    if (gs.length < 30) continue;
+    const tracks = interleave(pickCapped(gs, (s) => s.t.ak, 2, 50), (s) => s.t.ak).map((s) => s.id);
+    out.push({ id: 'ess-' + slug(g.name), name: `${g.name} Essentials`, kind: 'Essentials', style: 'ess', tracks, color: MIX_COLORS[hashHue(g.name) % MIX_COLORS.length], desc: `The biggest ${g.name} songs on your shelves` });
+  }
+  // decades as ranked "hits" lists (the daily decade mixes stay shuffled)
+  for (const d of [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020]) {
+    const ds = all.filter((s) => s.t.y >= d && s.t.y < d + 10).sort(byScore);
+    if (ds.length < 40) continue;
+    const tracks = interleave(pickCapped(ds, (s) => s.t.ak, 2, 60), (s) => s.t.ak).map((s) => s.id);
+    out.push({ id: 'allout' + d, name: `All Out ${String(d).slice(2)}s`, kind: 'Decade', style: 'ess', tracks, color: MIX_COLORS[(d / 10) % MIX_COLORS.length], desc: `The biggest songs of the ${d}s you own` });
+  }
+  // Greatest Hits of your collection
+  const hits = all.filter((s) => s.hits >= 2).sort(byScore);
+  if (hits.length >= 20) out.push({ id: 'greatest', name: 'Your Greatest Hits', kind: 'Playlist', style: 'ess', tracks: interleave(pickCapped(hits, (s) => s.t.ak, 2, 100), (s) => s.t.ak).map((s) => s.id), color: '#d4a017', desc: 'The songs that turn up on the most of your CDs' });
+  // Recently Added (last 60 days)
+  const recent = S.tracks.filter((t) => t.ad && t.ad > Date.now() - 60 * 864e5 && !S.hidden.has(t.i)).sort((a, b) => b.ad - a.ad || (a.album?.name || '').localeCompare(b.album?.name || '') || (a.n || 0) - (b.n || 0));
+  if (recent.length >= 5) out.push({ id: 'added', name: 'Recently Added', kind: 'Playlist', style: 'ess', tracks: recent.slice(0, 200).map((t) => t.i), color: '#2bb6a3', desc: 'Everything new in your library from the last 60 days' });
+  // Replay [year] — your most-played songs, from the listening log
+  const yr = new Date().getFullYear(), cnt = new Map();
+  for (const [id, ts] of S.state.history || []) if (new Date(ts).getFullYear() === yr && S.byId.has(id)) cnt.set(id, (cnt.get(id) || 0) + 1);
+  if (cnt.size >= 10) out.push({ id: 'replay' + yr, name: `Replay ${yr}`, kind: 'Replay', style: 'ess', tracks: [...cnt.entries()].sort((a, b) => b[1] - a[1]).slice(0, 100).map((x) => x[0]), color: '#e94e77', desc: `Your top songs of ${yr}, updated as you listen` });
+  madeMem = { sig, list: out };
+  return out;
+}
+export const thisIsFor = (artistKey) => madeLists().find((m) => m.artist === artistKey);
+
+export function greeting() {
+  const h = new Date().getHours();
+  return h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+export const fmtTime = (s) => { s = Math.max(0, Math.floor(s || 0)); const m = Math.floor(s / 60); return `${m}:${String(s % 60).padStart(2, '0')}`; };
+export const fmtLong = (s) => { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h} hr ${m} min` : `${m} min`; };
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const hashHue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };

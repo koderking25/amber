@@ -1,0 +1,375 @@
+// Amber for iPhone — the same app as on the Mac, running in Safari as a home-screen web app.
+// There's no Mac engine to talk to, so this file plays its part: it signs in to your OneDrive,
+// answers the app's /api/* requests itself, and hands audio + covers to the service worker (sw.js),
+// which streams them straight from OneDrive. Your Mac keeps "Amber App Data" in OneDrive up to date.
+const BASE = new URL('./', location.href).href;
+const FOLDER = 'Amber App Data';
+const AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
+const SCOPES = 'openid offline_access User.Read Files.ReadWrite';
+const G = 'https://graph.microsoft.com/v1.0/me/drive/root:/';
+const enc = (p) => p.split('/').map(encodeURIComponent).join('/');
+const LS = {
+  get: (k, d = null) => { try { const v = localStorage.getItem('amber.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set: (k, v) => localStorage.setItem('amber.' + k, JSON.stringify(v)),
+  del: (k) => localStorage.removeItem('amber.' + k),
+};
+// test mode (localhost only): read from a test copy of the Mac engine instead of OneDrive
+const MOCK = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? new URLSearchParams(location.search).get('mock') || LS.get('mock') : null;
+if (MOCK) LS.set('mock', MOCK);
+const clientId = () => MOCK ? 'mock' : (window.AMBER_CONFIG?.clientId || LS.get('clientId') || '').trim();
+const $ = (s) => document.querySelector(s);
+
+// ------------------------------------------------------------------ tiny key/value store the service worker can read too
+const idb = () => new Promise((ok, no) => { const r = indexedDB.open('amber', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+async function kvSet(k, v) { const db = await idb(); return new Promise((ok) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = ok; t.onerror = ok; }); }
+
+// ------------------------------------------------------------------ Microsoft sign-in (PKCE, no secrets anywhere)
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function signIn(silent = false) {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const st = b64url(crypto.getRandomValues(new Uint8Array(12)));
+  LS.set('pkce', { verifier, state: st, silent });
+  const q = new URLSearchParams({ client_id: clientId(), response_type: 'code', redirect_uri: BASE, scope: SCOPES, code_challenge: challenge, code_challenge_method: 'S256', state: st, response_mode: 'query' });
+  if (silent) q.set('prompt', 'none');
+  const hint = LS.get('who'); if (hint) q.set('login_hint', hint);
+  location.href = `${AUTH}/authorize?${q}`;
+}
+async function tokenCall(params) {
+  const r = await fetch(`${AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId(), scope: SCOPES, ...params }) });
+  const j = await r.json();
+  if (!r.ok) throw Object.assign(new Error(j.error_description || j.error || 'sign-in failed'), { code: j.error });
+  const tok = { access: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000, refresh: j.refresh_token || LS.get('tok')?.refresh };
+  LS.set('tok', tok); await kvSet('token', { access: tok.access, exp: tok.exp });
+  return tok;
+}
+async function finishRedirect() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('code') && !q.has('error')) return null;
+  const pk = LS.get('pkce'); LS.del('pkce');
+  history.replaceState(null, '', BASE + location.hash);
+  if (q.has('error')) return { error: q.get('error'), silent: pk?.silent };
+  if (!pk || pk.state !== q.get('state')) return { error: 'state_mismatch' };
+  await tokenCall({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: BASE, code_verifier: pk.verifier });
+  return { ok: true };
+}
+let refreshing = null;
+async function token() {
+  if (MOCK) return 'mock';
+  const t = LS.get('tok');
+  if (t?.access && t.exp > Date.now()) return t.access;
+  if (!t?.refresh || !navigator.onLine) return t?.access || null;
+  refreshing ||= tokenCall({ grant_type: 'refresh_token', refresh_token: t.refresh }).catch((e) => { if (e.code === 'invalid_grant') LS.set('tok', { ...t, refresh: null }); return null; }).finally(() => { refreshing = null; });
+  return (await refreshing)?.access || null;
+}
+
+// ------------------------------------------------------------------ OneDrive (Graph)
+async function graph(path, opts = {}) {
+  const tk = await token(); if (!tk) throw new Error('signed-out');
+  const r = await fetch(path.startsWith('http') ? path : 'https://graph.microsoft.com/v1.0' + path, { ...opts, headers: { Authorization: 'Bearer ' + tk, ...(opts.headers || {}) } });
+  return r;
+}
+async function meta(name) {
+  if (MOCK) return { etag: String(Date.now()), size: 0, url: `${MOCK}/api/phone/dev/${name}` };
+  const r = await graph(`/me/drive/root:/${enc(FOLDER + '/' + name)}?select=eTag,size,@microsoft.graph.downloadUrl`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`OneDrive said ${r.status}`);
+  const j = await r.json(); return { etag: j.eTag, size: j.size, url: j['@microsoft.graph.downloadUrl'] };
+}
+const gunzipJSON = async (blob) => new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).json();
+
+// files from "Amber App Data", kept in Cache Storage so the app opens offline
+async function fetchData(name, onProgress) {
+  const cache = await caches.open('amber-data');
+  const key = BASE + '__data/' + name;
+  const have = await cache.match(key);
+  const fresh = async () => {
+    const m = await meta(name); if (!m) return null;
+    const cur = await cache.match(key);
+    if (cur && cur.headers.get('x-etag') === m.etag) return null;
+    const r = await fetch(m.url);
+    if (!r.ok) throw new Error(`download ${name}: ${r.status}`);
+    let blob;
+    if (onProgress && r.body && m.size) {
+      const rd = r.body.getReader(); const parts = []; let got = 0;
+      for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; onProgress(got / m.size); }
+      blob = new Blob(parts);
+    } else blob = await r.blob();
+    await cache.put(key, new Response(blob, { headers: { 'x-etag': m.etag } }));
+    return blob;
+  };
+  if (have) return { blob: await have.blob(), refresh: fresh };
+  const blob = await fresh(); return { blob, refresh: async () => null };
+}
+
+// ------------------------------------------------------------------ library + state
+let LIB = null, libStats = null, pathOf = new Map(), notHere = [];
+const LOCAL_KEYS = ['recent', 'settings', 'session', 'positions', 'recentSearches', 'mixCache', 'pins'];
+const SHARED_KEYS = ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden'];
+const DEFAULTS = { likes: [], playlists: [], plays: {}, lastPlayed: {}, recent: [], pins: [], history: [], hidden: [], positions: {}, mixCache: null, settings: { crossfade: 0, shuffleMode: 'fresh' }, session: null };
+let mac = {};       // the Mac's published state
+let view = {};      // what the app currently holds (to work out what you changed)
+let pending = LS.get('pending', { seq: 0, batches: [], cur: [] });
+const local = LS.get('local', {});
+
+function applyOps(s, ops) {
+  for (const [k, a, b, c] of ops) {
+    if (k === 'like') { if (!s.likes.includes(a)) s.likes.push(a); }
+    else if (k === 'unlike') s.likes = s.likes.filter((x) => x !== a);
+    else if (k === 'pl') { const i = s.playlists.findIndex((p) => p.id === a.id); if (i >= 0) s.playlists[i] = a; else s.playlists.push(a); }
+    else if (k === 'pldel') s.playlists = s.playlists.filter((p) => p.id !== a);
+    else if (k === 'play') { s.plays[a] = (s.plays[a] || 0) + (b || 1); if (c) s.lastPlayed[a] = Math.max(s.lastPlayed[a] || 0, c); }
+    else if (k === 'hide') { if (!s.hidden.includes(a)) s.hidden.push(a); }
+    else if (k === 'unhide') s.hidden = s.hidden.filter((x) => x !== a);
+    else if (k === 'hist') s.history.push(a);
+  }
+}
+function mergedState() {
+  const s = structuredClone({ ...DEFAULTS, ...mac, ...local });
+  for (const k of SHARED_KEYS) s[k] ||= structuredClone(DEFAULTS[k]);
+  s.history ||= [];
+  for (const b of pending.batches) applyOps(s, b.ops);
+  applyOps(s, pending.cur);
+  s.settings = { ...DEFAULTS.settings, ...(local.settings || {}) };
+  return s;
+}
+function diff(k, nv) {
+  const ov = view[k], ops = [];
+  if (k === 'likes' || k === 'hidden') {
+    const o = new Set(ov || []), n = new Set(nv || []);
+    for (const id of n) if (!o.has(id)) ops.push([k === 'likes' ? 'like' : 'hide', id]);
+    for (const id of o) if (!n.has(id)) ops.push([k === 'likes' ? 'unlike' : 'unhide', id]);
+  } else if (k === 'playlists') {
+    const o = new Map((ov || []).map((p) => [p.id, JSON.stringify(p)]));
+    for (const p of nv || []) if (o.get(p.id) !== JSON.stringify(p)) ops.push(['pl', p]);
+    const n = new Set((nv || []).map((p) => p.id));
+    for (const id of o.keys()) if (!n.has(id)) ops.push(['pldel', id]);
+  } else if (k === 'plays') {
+    for (const [id, n] of Object.entries(nv || {})) { const d = n - ((ov || {})[id] || 0); if (d > 0) ops.push(['play', id, d, nv && view.lastPlayedNext?.[id]]); }
+  }
+  return ops;
+}
+let upT = null;
+function queueOps(ops) {
+  if (!ops.length) return;
+  pending.cur.push(...ops); LS.set('pending', pending);
+  clearTimeout(upT); upT = setTimeout(uploadPending, 8000);
+}
+async function uploadPending() {
+  if (!navigator.onLine) { clearTimeout(upT); upT = setTimeout(uploadPending, 60000); return; }
+  if (pending.cur.length) { pending.batches.push({ seq: ++pending.seq, ops: pending.cur }); pending.cur = []; LS.set('pending', pending); }
+  if (!pending.batches.length) return;
+  try {
+    const payload = JSON.stringify({ at: Date.now(), batches: pending.batches });
+    const r = MOCK ? await fetch(`${MOCK}/api/phone/dev/changes`, { method: 'PUT', body: payload })
+      : await graph(`/me/drive/root:/${enc(FOLDER + '/phone-changes.json')}:/content`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: payload });
+    if (!r.ok) throw new Error(r.status);
+    LS.set('lastUpload', Date.now());
+  } catch { clearTimeout(upT); upT = setTimeout(uploadPending, 60000); }
+}
+
+async function loadMacState(blob) {
+  if (!blob) return;
+  mac = await gunzipJSON(blob);
+  const ack = mac.phoneAck || 0;
+  const before = pending.batches.length;
+  pending.batches = pending.batches.filter((b) => b.seq > ack);
+  if (pending.seq < ack) pending.seq = ack;
+  if (pending.batches.length !== before) LS.set('pending', pending);
+}
+
+async function handleApi(url, init) {
+  const p = new URL(url, location.href).pathname.replace(/^.*\/api\//, '/api/');
+  const method = (init?.method || 'GET').toUpperCase();
+  const body = init?.body ? JSON.parse(init.body) : null;
+  const J = (o) => new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } });
+  if (p === '/api/library') return LIB ? new Response(LIB, { headers: { 'Content-Type': 'application/json' } }) : J({ empty: true });
+  if (p === '/api/state' && method === 'GET') { const s = mergedState(); view = structuredClone(s); return J(s); }
+  if (p === '/api/state' && method === 'PUT') {
+    const ops = [];
+    if (body.lastPlayed) view.lastPlayedNext = body.lastPlayed;
+    for (const k of ['likes', 'playlists', 'plays', 'hidden']) if (k in body) { ops.push(...diff(k, body[k])); view[k] = structuredClone(body[k]); }
+    if ('lastPlayed' in body) view.lastPlayed = body.lastPlayed;
+    for (const row of body.historyAppend || []) ops.push(['hist', row]);
+    let lc = false; for (const k of LOCAL_KEYS) if (k in body) { local[k] = body[k]; lc = true; }
+    if (lc) LS.set('local', local);
+    queueOps(ops);
+    return J({ ok: true });
+  }
+  if (p === '/api/status') return J(status());
+  if (p === '/api/available') {
+    if (navigator.onLine) return J({ all: true, except: notHere });
+    return J({ all: false, ids: [...downloaded] });
+  }
+  if (p === '/api/pin') { setPins(body.ids, body.pinned); return J({ ok: true }); }
+  if (p === '/api/pins') { const pins = local.pins || []; return J({ pins, done: pins.filter((i) => downloaded.has(i)), queued: dlQueue.slice(), active: dlActive }); }
+  if (p === '/api/prefetch') { warm(body?.ids || []); return J({ ok: true }); }
+  if (p === '/api/genres') return J({ running: false, done: 0, total: 0, finishedAt: 0, enabled: true, rows: [], counts: {} });
+  return J({ ok: true });
+}
+function status() {
+  const on = navigator.onLine;
+  return { ssd: false, phone: true, mode: on ? 'cloud' : 'offline', cloud: { installed: true, connected: true, online: on, account: LS.get('who') || '' },
+    scan: { phase: 'done' }, library: libStats, stateRev: 0,
+    downloads: { queued: dlQueue.length, active: dlActive, failed: 0, pinned: (local.pins || []).length },
+    cache: { bytes: 0, pinnedBytes: dlBytes, budget: 0 } };
+}
+
+// ------------------------------------------------------------------ downloads (kept in Cache Storage, played by the service worker)
+let downloaded = new Set(), dlQueue = [], dlActive = 0, dlBytes = 0;
+async function scanDownloads() {
+  const c = await caches.open('amber-audio');
+  downloaded = new Set((await c.keys()).map((r) => r.url.split('/').pop()));
+}
+function setPins(ids, on) {
+  const pins = new Set(local.pins || []);
+  for (const id of ids) on ? pins.add(id) : pins.delete(id);
+  local.pins = [...pins]; LS.set('local', local);
+  if (on) { for (const id of ids) if (!downloaded.has(id) && !dlQueue.includes(id)) dlQueue.push(id); pumpDownloads(); }
+  else caches.open('amber-audio').then((c) => Promise.all(ids.map((id) => c.delete(BASE + 'audio/' + id).then(() => downloaded.delete(id)))));
+}
+async function pumpDownloads() {
+  while (dlActive < 2 && dlQueue.length && navigator.onLine) {
+    const id = dlQueue.shift(); dlActive++;
+    (async () => {
+      try {
+        const op = pathOf.get(id); if (!op) return;
+        const url = MOCK ? `${MOCK}/api/phone/dev/file?p=${encodeURIComponent(op)}` : (await (await graph(`/me/drive/root:/${enc(op)}?select=@microsoft.graph.downloadUrl`)).json())['@microsoft.graph.downloadUrl'];
+        const a = await fetch(url); if (!a.ok) throw new Error(a.status);
+        const blob = await a.blob();
+        await (await caches.open('amber-audio')).put(BASE + 'audio/' + id, new Response(blob, { headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': String(blob.size) } }));
+        downloaded.add(id); dlBytes += blob.size;
+      } catch { /* try again next time the app opens */ }
+      finally { dlActive--; pumpDownloads(); }
+    })();
+  }
+}
+function warm(ids) {
+  const items = ids.map((id) => ({ id, op: pathOf.get(id) })).filter((x) => x.op && !downloaded.has(x.id));
+  if (items.length) navigator.serviceWorker?.controller?.postMessage({ type: 'resolve', items });
+}
+
+// ------------------------------------------------------------------ screens shown before the app
+function screen(html) { let el = $('#phone-gate'); if (!el) { el = document.createElement('div'); el.id = 'phone-gate'; document.body.appendChild(el); } el.innerHTML = `<div class="pg-in"><div class="pg-logo"></div>${html}</div>`; return el; }
+function setupScreen(msg = '') {
+  const el = screen(`<h1>Amber</h1><p>Your music, from your own OneDrive.</p>
+    ${clientId() ? `<button class="pg-btn" id="pg-signin">Sign in with Microsoft</button>` : `<p class="pg-small">Paste the <b>Application (client) ID</b> from your Microsoft app registration:</p><input id="pg-cid" placeholder="00000000-0000-0000-0000-000000000000" autocapitalize="off" autocomplete="off" spellcheck="false"><button class="pg-btn" id="pg-save">Continue</button>`}
+    ${msg ? `<p class="pg-err">${msg}</p>` : ''}
+    <p class="pg-small">Amber only reads your music and the “${FOLDER}” folder your Mac keeps up to date. Nothing leaves your OneDrive.</p>`);
+  el.querySelector('#pg-signin')?.addEventListener('click', () => signIn(false));
+  el.querySelector('#pg-save')?.addEventListener('click', () => { const v = el.querySelector('#pg-cid').value.trim(); if (/^[0-9a-f-]{36}$/i.test(v)) { LS.set('clientId', v); setupScreen(); } else el.querySelector('#pg-cid').style.borderColor = '#ff6b6b'; });
+}
+function loadingScreen(text, pct) { screen(`<h1>Amber</h1><p>${text}</p>${pct != null ? `<div class="pg-bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : '<div class="pg-spin"></div>'}`); }
+
+// ------------------------------------------------------------------ phone settings page
+window.AmberPhone = {
+  settings() {
+    const t = LS.get('tok');
+    const lastUp = LS.get('lastUpload');
+    const unsynced = pending.cur.length + pending.batches.reduce((n, b) => n + b.ops.length, 0);
+    const mb = (b) => (b / 1e6).toFixed(0) + ' MB';
+    return `<div class="bg-wash"></div><div class="page-top pad"><h1 class="h1">Settings</h1>
+      <section class="set-card"><h3>OneDrive</h3><p>${t ? `Signed in${LS.get('who') ? ' as ' + LS.get('who') : ''}.` : 'Not signed in.'} Songs stream straight from your OneDrive, the original files, untouched.</p>
+        <div class="set-row"><button class="pill-btn" data-phone-signout>Sign out</button></div></section>
+      <section class="set-card"><h3>Sync with your Mac</h3><p>Likes, playlists and plays go to your Mac through OneDrive. Your Mac picks them up within a couple of minutes while Amber is open there.</p>
+        <p>${unsynced ? `${unsynced} change${unsynced === 1 ? '' : 's'} waiting for your Mac` : 'Everything is in sync'}${lastUp ? ` · last sent ${new Date(lastUp).toLocaleString()}` : ''}.</p>
+        <p>Library from your Mac: ${libStats?.scannedAt ? new Date(libStats.scannedAt).toLocaleString() : '—'}</p>
+        <div class="set-row"><button class="pill-btn" data-phone-refresh>Check for updates now</button></div></section>
+      <section class="set-card"><h3>Downloads</h3><p>${downloaded.size} song${downloaded.size === 1 ? '' : 's'} saved on this phone${dlBytes ? ` (${mb(dlBytes)})` : ''}. iPhone can clear these if you don’t open Amber for a few weeks.</p>
+        <div class="set-row"><a class="pill-btn" href="#/downloads">See downloads</a></div></section>
+    </div>`;
+  },
+};
+document.addEventListener('click', async (e) => {
+  // tapping anywhere on the mini player (not its buttons) opens Now Playing
+  const np = e.target.closest('body.phone #player .np');
+  if (np && !e.target.closest('button') && !e.target.closest('[data-fullplayer]')) { e.preventDefault(); np.querySelector('[data-fullplayer]')?.click(); return; }
+  if (e.target.closest('[data-phone-signout]')) { LS.del('tok'); await kvSet('token', null); location.reload(); }
+  if (e.target.closest('[data-phone-refresh]')) { await uploadPending(); await checkUpdates(true); }
+});
+
+// ------------------------------------------------------------------ keep in step with the Mac
+let refreshers = {};
+async function checkUpdates(announce = false) {
+  if (!navigator.onLine) return;
+  try {
+    const st = await refreshers.state?.();
+    if (st) {
+      await loadMacState(st);
+      const store = await import('./store.js');
+      const s = mergedState();
+      for (const k of SHARED_KEYS) { store.S.state[k] = s[k]; view[k] = structuredClone(s[k]); }
+      store.S.likes = new Set(s.likes); store.S.hidden = new Set(s.hidden);
+      store.emit('likes'); store.emit('playlists'); store.emit('hidden');
+    }
+    const lib = await refreshers.library?.();
+    if (lib) { refreshers.library = null; const ui = await import('./ui.js'); ui.toast?.('Your library was updated on your Mac — reopen Amber to see it'); }
+    else if (announce) { const ui = await import('./ui.js'); ui.toast?.(st ? 'Synced with your Mac' : 'Already up to date'); }
+  } catch {}
+}
+
+// ------------------------------------------------------------------ start
+(async () => {
+  document.body.classList.add('phone');
+  if (!('serviceWorker' in navigator)) return setupScreen('This browser can’t run Amber. On iPhone, open it in Safari and use Share → Add to Home Screen.');
+  {
+    try { await navigator.serviceWorker.register('sw.js', { scope: './' }); }
+    catch (e) { return setupScreen(`Amber couldn’t start its player (${e.message}). Try reopening it from your home screen.`); }
+    if (!navigator.serviceWorker.controller) await new Promise((ok) => { navigator.serviceWorker.addEventListener('controllerchange', ok, { once: true }); setTimeout(ok, 3000); });
+    navigator.serviceWorker.addEventListener('message', async (e) => {
+      if (e.data?.type === 'need-token') e.source?.postMessage({ type: 'token', id: e.data.id, token: await token() });
+    });
+  }
+  try {
+    const r = await finishRedirect();
+    if (r?.error && !(r.silent && LS.get('tok')?.access)) return setupScreen(r.silent ? '' : `Sign-in didn’t finish (${r.error}).`);
+  } catch (e) { return setupScreen(e.message); }
+  if (!clientId()) return setupScreen();
+  let tk = await token();
+  if (!tk && navigator.onLine) {
+    // the sign-in lasts a day on the web; after that a quick bounce through Microsoft renews it (no typing if you're still signed in there)
+    if (LS.get('tok')) return signIn(true);
+    return setupScreen();
+  }
+  if (MOCK) await kvSet('mock', MOCK);
+  if (!LS.get('who') && tk && !MOCK) graph('/me?$select=userPrincipalName,mail').then((r) => r.json()).then((j) => j.userPrincipalName && LS.set('who', j.userPrincipalName)).catch(() => {});
+  await kvSet('token', { access: tk, exp: LS.get('tok')?.exp || 0 });
+
+  try {
+    loadingScreen('Opening your library…');
+    const lib = await fetchData('library.json.gz', (p) => loadingScreen('Downloading your library — first time only', p));
+    if (!lib.blob) return setupScreen(`Couldn’t find your library in OneDrive yet. Open Amber on your Mac (with OneDrive connected) and wait a minute while it publishes “${FOLDER}”.`);
+    const data = await gunzipJSON(lib.blob);
+    for (const t of data.tracks) { if (t.op) pathOf.set(t.i, t.op); }
+    notHere = data.tracks.filter((t) => t.x).map((t) => t.i);
+    libStats = { ...(data.stats || {}), scannedAt: data.scannedAt };
+    LIB = JSON.stringify(data);
+    refreshers.library = lib.refresh;
+    const st = await fetchData('state.json.gz').catch(() => ({ blob: null, refresh: async () => null }));
+    await loadMacState(st.blob);
+    refreshers.state = st.refresh;
+  } catch (e) {
+    if (e.message === 'signed-out') return setupScreen();
+    return setupScreen(`Couldn’t open your library: ${e.message}`);
+  }
+  await scanDownloads();
+
+  window.AmberSrc = (id) => `audio/${id}?o=${encodeURIComponent(pathOf.get(id) || '')}`;
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    const u = typeof input === 'string' ? input : input.url;
+    if (/^\/api\//.test(u) || u.startsWith(location.origin + '/api/')) return handleApi(u, init);
+    return realFetch(input, init);
+  };
+  $('#phone-gate')?.remove();
+  await import('./app.js');
+  if (location.hash === '' || location.hash === '#/') location.hash = '/home';
+  pumpDownloads();
+  for (const id of local.pins || []) if (!downloaded.has(id) && !dlQueue.includes(id)) dlQueue.push(id);
+  pumpDownloads();
+  uploadPending();
+  setTimeout(() => checkUpdates(), 4000);
+  setInterval(() => { if (document.visibilityState === 'visible') checkUpdates(); }, 120000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkUpdates(); else uploadPending(); });
+  addEventListener('online', () => { uploadPending(); pumpDownloads(); });
+})();
