@@ -113,6 +113,7 @@ document.addEventListener('touchstart', (e) => {
       suppressClick = Date.now() + 400;
       el.style.transition = 'transform .18s ease-in, opacity .18s'; el.style.transform = `translateX(${Math.sign(dx) * 120}%)`; el.style.opacity = '0';
       setTimeout(() => { dx < 0 ? next() : prev(); }, 140);
+      setTimeout(() => { if (el.isConnected && el.style.opacity === '0') { el.style.transition = 'transform .3s cubic-bezier(.2,.9,.3,1), opacity .3s'; el.style.transform = ''; el.style.opacity = ''; } }, 520);
     } else { el.style.transition = 'transform .3s cubic-bezier(.2,.9,.3,1.2), opacity .3s'; el.style.transform = ''; el.style.opacity = ''; if (Math.abs(dx) > SLOP) suppressClick = Date.now() + 300; }
   }, { passive: true });
 }
@@ -207,7 +208,9 @@ const stack = [location.hash];
 let navDir = null;
 // works out which way the page moved; called when the page content changes, so it doesn't matter who saw the URL change first
 function decide() {
-  const h = location.hash; if (h === stack[stack.length - 1]) return null;
+  const h = location.hash, top = stack[stack.length - 1]; if (h === top) return null;
+  const base = (x) => (x || '').split('?')[0];
+  if (navDir !== 'back-swiped' && base(h) === base(top) && /^#\/(search|library)/.test(h)) { stack[stack.length - 1] = h; navDir = null; return null; }
   let dir = navDir; navDir = null;
   if (dir !== 'back-swiped') {
     if (stack.length > 1 && stack[stack.length - 2] === h) dir = 'back';
@@ -356,6 +359,7 @@ new MutationObserver(() => rewrite($('#toasts'))).observe($('#toasts'), { childL
       window.__skipDir = dx < 0 ? 1 : -1;
       art.style.transition = 'transform .18s ease-in, opacity .18s'; art.style.transform = `translate3d(${dx < 0 ? -innerWidth : innerWidth}px, 0, 0)`; art.style.opacity = '0';
       setTimeout(() => (window.__skipDir > 0 ? next() : prev()), 120);
+      setTimeout(() => { if (art.isConnected && art.style.opacity === '0') { art.style.transition = 'transform .32s cubic-bezier(.2,.9,.3,1), opacity .3s'; art.style.transform = ''; art.style.opacity = ''; } }, 520);
     } else { art.style.transition = 'transform .3s cubic-bezier(.2,.9,.3,1.2), opacity .3s'; art.style.transform = ''; art.style.opacity = ''; }
   }, { passive: true });
 }

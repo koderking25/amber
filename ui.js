@@ -4,7 +4,7 @@ import {
   S, esc, hashHue, fmtTime, isAvail, toggleLike, createPlaylist, addToPlaylist, removeFromPlaylist,
   playlist, mix, madeLists, setPinned, pinState, artistKey, emit, toggleHidden,
 } from './store.js';
-import { P, playList, playNext, addToQueue, toggle, albumShuffle, startRadio } from './player.js';
+import { P, playList, playNext, addToQueue, toggle, albumShuffle, startRadio, setSleep, cancelSleep } from './player.js';
 
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -348,6 +348,12 @@ export function trackMenu(ids, x, y, { listKey, idx } = {}) {
     if (S.artistByKey.has(t.ak)) items.push({ label: 'Go to artist', icon: 'user', action: () => go('/artist/' + encodeURIComponent(t.ak)) });
     items.push({ label: 'Go to album', icon: 'disc', action: () => go('/album/' + t.al) });
     items.push({ label: 'Song info', icon: 'sparkle', action: () => songInfo(t) });
+    if (window.AmberPhone && t.i === P.current) items.push({ label: P.sleep ? 'Sleep timer (on)' : 'Sleep timer', icon: 'moon', sub: () => [
+      ...[15, 30, 45, 60].map((m) => ({ label: `${m} minutes`, action: () => { setSleep('time', m); toast(`Music stops in ${m} minutes`); } })),
+      { label: 'End of this song', action: () => { setSleep('track'); toast('Music stops after this song'); } },
+      { label: 'End of this album', action: () => { setSleep('album'); toast('Music stops after this album'); } },
+      ...(P.sleep ? [{ label: 'Turn off', action: () => { cancelSleep(); toast('Sleep timer off'); } }] : []),
+    ] });
     const pls = S.state.playlists.filter((p) => p.tracks.includes(t.i));
     if (pls.length) items.push({ label: `In ${pls.length} playlist${pls.length > 1 ? 's' : ''}`, icon: 'list', sub: () => pls.map((p) => ({ label: p.name, icon: 'music', action: () => go('/playlist/' + p.id) })) });
   }

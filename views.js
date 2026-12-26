@@ -2,7 +2,7 @@
 import { icon } from './icons.js';
 import {
   S, esc, fmtLong, fmtTime, greeting, mixes, mix, madeLists, thisIsFor, search, playlist, daySeed, shuffleArr, pinState, setPinned,
-  hashHue, norm, saveState, refreshStatus, addToPlaylist, createPlaylist, movePlaylistTrack, isAvail,
+  hashHue, norm, saveState, refreshStatus, addToPlaylist, createPlaylist, movePlaylistTrack, isAvail, cds,
 } from './store.js';
 import {
   $, go, albumArt, artistArt, collageArt, mixArt, likedArt, collArt, COLL_META, artColor, fab, albumCard, artistCard,
@@ -68,7 +68,9 @@ export function home() {
   ${shelf('Made for you', daily.map(mixCard).join(''), { sub: 'Mixes from your own collection — they keep their order until you refresh them' })}
   ${recent.length ? shelf('Recently played', recent.slice(0, 20).map((r) => r.card).join('')) : ''}
   ${(() => { const ti = topArtists.map((a) => thisIsFor(a.key)).filter(Boolean).slice(0, 16); return ti.length ? shelf('This Is', ti.map(mixCard).join(''), { sub: 'The essential tracks of your top artists', more: '/made/thisis' }) : ''; })()}
-  ${(() => { const ml = madeLists().filter((m) => m.style === 'ess' && m.kind !== 'Decade'); return ml.length ? shelf('Playlists by Amber', ml.map(mixCard).join(''), { sub: 'Built from your own collection', more: '/made' }) : ''; })()}
+  ${(() => { const ml = madeLists().filter((m) => m.style === 'ess' && m.kind !== 'Decade' && m.kind !== 'Mood'); return ml.length ? shelf('Playlists by Amber', ml.map(mixCard).join(''), { sub: 'Built from your own collection', more: '/made' }) : ''; })()}
+  ${(() => { const ml = madeLists().filter((m) => m.kind === 'Mood'); return ml.length ? shelf('Moods & moments', ml.map(mixCard).join(''), { sub: 'A playlist for every mood', more: '/made/moods' }) : ''; })()}
+  ${(() => { const d = cds(); return d.series.length ? shelf('Your CD shelf', d.series.slice(0, 16).map(seriesCard).join(''), { sub: 'Compilations and series, kept together', more: '/library/cds' }) : ''; })()}
   ${shelf('Recently added', recentAdded.map((a) => albumCard(a)).join(''), { more: '/library/albums?sort=added' })}
   ${shelf('Your collections', Object.keys(S.collections).filter((k) => collCounts[k]).map((k) => collCard(k, collCounts[k])).join(''), { sub: 'Music, your creations, shows and sounds — kept apart' })}
   ${shelf('Your top artists', topArtists.map(artistCard).join(''), { more: '/library/artists' })}
@@ -155,7 +157,7 @@ function browse() {
     ${rq.length ? `<h2 class="h2" style="margin:0 0 10px">Recent searches</h2><div class="recent-q">${rq.map((q) => `<a class="chip" href="#/search?q=${encodeURIComponent(q)}">${icon('clock', 14)} ${esc(q)}<span class="x" data-rmq="${esc(q)}" title="Remove">✕</span></a>`).join('')}<button class="chip" data-clearq>Clear all</button></div>` : ''}
     <h1 class="h1"${rq.length ? ' style="margin-top:26px"' : ''}>Browse all</h1>
     ${made.length ? `<h2 class="h2" style="margin:26px 0 14px">Playlists by Amber</h2>
-    <div class="tiles">${[['This Is', '/made/thisis', 'linear-gradient(135deg,#ff6a3d,#c2417a)'], ['Essentials', '/made/ess', 'linear-gradient(135deg,#7b61ff,#2152ff)'], ['Decades', '/made/decades', 'linear-gradient(135deg,#d4a017,#ff8a3d)'], ['Made for you', '/made/mixes', 'linear-gradient(135deg,#2bd2a3,#0a7a5c)']].map(([n, g, c]) => `<div class="gtile" data-go="${g}" style="background:${c}">${n}</div>`).join('')}</div>` : ''}
+    <div class="tiles">${[['This Is', '/made/thisis', 'linear-gradient(135deg,#ff6a3d,#c2417a)'], ['Essentials', '/made/ess', 'linear-gradient(135deg,#7b61ff,#2152ff)'], ['Decades', '/made/decades', 'linear-gradient(135deg,#d4a017,#ff8a3d)'], ['Moods', '/made/moods', 'linear-gradient(135deg,#e94e77,#7b61ff)'], ['CDs & Compilations', '/library/cds', 'linear-gradient(135deg,#2bb6a3,#1d5f8a)'], ['Made for you', '/made/mixes', 'linear-gradient(135deg,#2bd2a3,#0a7a5c)']].map(([n, g, c]) => `<div class="gtile" data-go="${g}" style="background:${c}">${n}</div>`).join('')}</div>` : ''}
     <h2 class="h2" style="margin:26px 0 14px">Collections</h2>
     <div class="tiles">${Object.keys(S.collections).filter((k) => collCounts[k]).map((k) => `<div class="gtile" data-go="/collection/${k}" style="background:${COLL_META[k].grad}">${esc(S.collections[k])}<div style="position:absolute;right:14px;bottom:12px;opacity:.85">${icon(COLL_META[k].icon, 46)}</div></div>`).join('')}</div>
     <h2 class="h2" style="margin:30px 0 14px">Genres</h2>
@@ -166,7 +168,7 @@ function browse() {
 }
 
 // ================================================================= LIBRARY
-const libTabs = [['playlists', 'Playlists'], ['albums', 'Albums'], ['artists', 'Artists'], ['songs', 'Songs'], ['genres', 'Genres']];
+const libTabs = [['playlists', 'Playlists'], ['albums', 'Albums'], ['cds', 'CDs'], ['artists', 'Artists'], ['songs', 'Songs'], ['genres', 'Genres']];
 export function library(tab = 'albums', params) {
   setWash('#22201c'); setHeader('#1a1917');
   const chips = `<div class="filters">${libTabs.map(([k, n]) => `<a class="chip${k === tab ? ' on' : ''}" href="#/library/${k}">${n}</a>`).join('')}</div>`;
@@ -202,6 +204,8 @@ export function library(tab = 'albums', params) {
     window.__songsIds = ids;
   } else if (tab === 'genres') {
     body = `<div class="tiles" style="margin-top:14px">${S.genres.map((g) => { const al = g.tracks.map((id) => S.byId.get(id)?.album).find((a) => a?.art); return `<div class="gtile" data-go="/genre/${encodeURIComponent(g.name)}" style="background:hsl(${hashHue(g.name)} 58% 38%)">${esc(g.name)}<div style="font:600 13px var(--font);opacity:.8;margin-top:6px">${g.tracks.length} songs</div>${al ? `<img src="art/${al.id}_s.jpg" alt="">` : ''}</div>`; }).join('')}</div>`;
+  } else if (tab === 'cds') {
+    body = cdsBody(params);
   } else if (tab === 'playlists') {
     body = `<div class="grid" style="margin-top:14px">
       <div class="card" data-newplaylist><div class="art"><div class="icon-tile" style="width:100%;height:100%;background:var(--elev)">${icon('plus', 56)}</div></div><div class="t">New playlist</div><div class="s">Make it yours</div></div>
@@ -499,7 +503,8 @@ export function madeView(tab = '') {
   const made = madeLists(), mx = mixes();
   const groups = {
     thisis: ['This Is', 'The essential tracks of every artist with enough songs in your library', made.filter((m) => m.style === 'thisis').sort((a, b) => b.weight - a.weight)],
-    ess: ['Essentials', 'The biggest songs of each genre — and of your whole collection', made.filter((m) => m.style === 'ess' && m.kind !== 'Decade')],
+    moods: ['Moods & Moments', 'A playlist for every mood — chill, party, love songs, long songs and more', made.filter((m) => m.kind === 'Mood')],
+    ess: ['Essentials', 'The biggest songs of each genre — and of your whole collection', made.filter((m) => m.style === 'ess' && m.kind !== 'Decade' && m.kind !== 'Mood')],
     decades: ['Decades', 'Ranked hits and daily-shuffled mixes, decade by decade', [...made.filter((m) => m.kind === 'Decade'), ...mx.filter((m) => m.kind === 'Decade')]],
     mixes: ['Made for you', 'Mixes from your collection', mx.filter((m) => m.kind !== 'Decade')],
   };
@@ -590,4 +595,33 @@ export async function fillGenres() {
       <div class="gchange"><span class="old">${esc(r.orig || 'none')}</span>${r.final !== r.orig || r.override ? `<span class="arrow">→</span><span class="new">${esc(shownNow || '—')}</span>` : '<span class="ok">✓</span>'}<small>${esc(r.override ? 'your choice' : r.reason)}${r.apple ? ` · ${esc(r.apple)}` : ''}</small></div>
       <div class="gbtns">${btn}<button class="pill-btn" data-genrechange="${r.id}" title="Pick a genre yourself">Change…</button></div></div>`;
   }).join('')}</div>${sel.length > 1500 ? `<p class="muted">Showing 1,500 of ${sel.length.toLocaleString()}.</p>` : ''}`;
+}
+
+
+// ================================================================= CDs & compilations
+function seriesCard(se) {
+  const withArt = se.items.find((x) => x.al.art) || se.items[0];
+  return `<div class="card" data-go="/library/cds?s=${encodeURIComponent(se.key)}"><div class="art">${albumArt(withArt.al)}<span class="cd-count">${se.items.length}</span></div><div class="t">${esc(se.name)}</div><div class="s">${se.items.length} CDs</div></div>`;
+}
+function cdsBody(params) {
+  const d = cds();
+  const cat = params.get('cat') || '', sk = params.get('s') || '';
+  if (!d.list.length) return `<div class="empty" style="margin-top:40px">${icon('disc', 54)}<div class="big">No compilations found</div></div>`;
+  const chip = (k, n, c) => `<a class="chip${k === cat && !sk ? ' on' : ''}" href="#/library/cds${k ? '?cat=' + k : ''}">${esc(n)}${c != null ? `<span style="opacity:.6;margin-left:5px">${c}</span>` : ''}</a>`;
+  const chips = `<div class="filters" style="margin-top:6px">${chip('', 'All')}${d.series.length ? chip('series', 'Series', d.series.length) : ''}${d.cats.map((c) => chip(c.key, c.name, c.items.length)).join('')}</div>`;
+  const grid = (items) => `<div class="grid" style="margin-top:14px">${items.map((x) => albumCard(x.al)).join('')}</div>`;
+  const intro = `<div style="color:var(--text-2);margin:2px 0 10px">${d.list.length.toLocaleString()} compilation CDs — various-artists albums sorted by style, with numbered series kept together.</div>`;
+  if (sk) {
+    const se = d.series.find((x) => x.key === sk);
+    if (!se) return intro + chips + `<div class="empty">This series isn’t here any more.</div>`;
+    const ids = se.items.flatMap((x) => x.al.tracks);
+    return `${chips}<div style="display:flex;align-items:center;gap:14px;margin-top:18px"><a class="pill-btn" href="#/library/cds?cat=series">${icon('chevronLeft', 16)} Series</a><h2 class="h2" style="margin:0">${esc(se.name)}</h2><span style="color:var(--text-3)">${se.items.length} CDs · ${ids.length} songs</span></div>${grid(se.items)}`;
+  }
+  if (cat === 'series') return intro + chips + `<div class="grid" style="margin-top:14px">${d.series.map(seriesCard).join('')}</div>`;
+  if (cat) { const c = d.cats.find((x) => x.key === cat); return intro + chips + (c ? grid(c.items) : ''); }
+  // overview: series first, then a shelf per style (shelves bring their own padding, so undo the page's)
+  const sh = (title, inner, more) => `<div class="cd-shelf">${shelf(title, inner, { more })}</div>`;
+  return intro + chips
+    + (d.series.length ? sh('Series', d.series.slice(0, 20).map(seriesCard).join(''), '/library/cds?cat=series') : '')
+    + d.cats.map((c) => sh(c.name, c.items.slice(0, 20).map((x) => albumCard(x.al)).join(''), '/library/cds?cat=' + c.key)).join('');
 }

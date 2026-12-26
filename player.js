@@ -1,5 +1,5 @@
 // Amber — playback engine (two decks → gapless + crossfade)
-import { S, isAvail, recordPlay, recordContext, saveState, shuffleArr, logListen, savePosition, flushStateNow } from './store.js';
+import { S, isAvail, recordPlay, recordContext, saveState, shuffleArr, logListen, savePosition, flushStateNow, recordSkip, songLove, similarArtists, recentlySkipped } from './store.js';
 
 const mk = () => { const a = new Audio(); a.preload = 'auto'; a.crossOrigin = 'anonymous'; return a; };
 const decks = [mk(), mk()];
@@ -193,6 +193,8 @@ export function next(auto = false) {
     if (a1 !== a2) { cancelSleep(); pause(); toastFn('Sleep timer — goodnight 🌙'); return; }
   }
   if (auto && P.repeat === 'one') { cur().currentTime = 0; play(); return; }
+  // a skip in the first 30 seconds tells Amber you didn't want this song right now
+  if (!auto && P.current && P.playing && cur().currentTime < 30 && (S.byId.get(P.current)?.du || 0) > 60) recordSkip(P.current);
   const id = nextId();
   if (!id) { pause(); cur().currentTime = 0; P.time = 0; emit('time'); return; }
   if (P.current) P.history.push(P.current);
@@ -344,10 +346,10 @@ function crossfade(sec) {
   updateMediaSession(t); emit('track'); prefetchAhead(); saveSession();
   const t0 = performance.now();
   const step = () => {
+    if (fadeFrom !== from) return; // cancelled (pause / new song) — leave the volume alone
     const k = Math.min(1, (performance.now() - t0) / (sec * 1000));
     to.volume = target * Math.sin(k * Math.PI / 2);
     from.volume = target * Math.cos(k * Math.PI / 2);
-    if (fadeFrom !== from) return; // cancelled (pause / new song)
     if (k < 1) requestAnimationFrame(step);
     else { endFade(); }
   };
@@ -485,17 +487,26 @@ export function radioPicks(seedIds, n = 30, exclude = []) {
   for (const t of seeds) { artists.set(t.ak, (artists.get(t.ak) || 0) + 1); if (t.g) genres.set(t.g, (genres.get(t.g) || 0) + 1); }
   const years = seeds.map((t) => t.y).filter(Boolean); const yr = years.length ? years.reduce((a, b) => a + b, 0) / years.length : 0;
   const colls = new Set(seeds.map((t) => t.c));
+  // artists like the seed's: from your compilations, your playlists and what you play back to back
+  const simTo = new Map();
+  for (const [a, cnt] of artists) for (const [b, sm] of similarArtists(a, 30)) simTo.set(b, Math.max(simTo.get(b) || 0, sm * Math.min(1, (cnt / seeds.length) * 2)));
+  const recentCut = Date.now() - 3 * 864e5, lastPlayed = S.state.lastPlayed || {}, plays = S.state.plays || {};
   const scored = [];
   for (const t of S.tracks) {
     if (skip.has(t.i) || S.hidden.has(t.i) || !colls.has(t.c) || t.du < 45) continue;
     const sameArtist = artists.has(t.ak) && !/^various/.test(t.ak), sameGenre = t.g && genres.has(t.g);
-    if (!sameArtist && !sameGenre) continue; // must share the artist or the genre — a matching year alone isn't "similar"
+    const sim = simTo.get(t.ak) || 0;
+    if (!sameArtist && !sameGenre && sim < 0.08) continue; // must share the artist, the genre or a strong link — a matching year alone isn't "similar"
     let sc = 0;
     if (sameArtist) sc += 2.2;
     if (sameGenre) sc += 2 * (genres.get(t.g) / seeds.length) + 0.6;
+    if (sim) sc += Math.min(2.5, sim * 4);
+    sc += songLove(t) * 1.2;                                  // what you love comes up more, what you skip less
+    if (recentlySkipped(t.i)) sc -= 2.5;
+    if ((lastPlayed[t.i] || 0) > recentCut) sc -= 0.8;        // keep it fresh
+    if (!plays[t.i]) sc += 0.25;                              // and leave room for discovery
     if (yr && t.y) { const dy = Math.abs(t.y - yr); sc += dy <= 3 ? 1.4 : dy <= 8 ? 0.7 : dy > 20 ? -0.5 : 0; }
     if (albums.has(t.al)) sc -= 0.8;
-    if (S.likes.has(t.i)) sc += 0.6;
     if (sc > 1.2 && isAvail(t.i)) scored.push([Math.pow(Math.random(), 1 / sc), t]);
   }
   scored.sort((a, b) => b[0] - a[0]);

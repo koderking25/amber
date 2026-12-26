@@ -67,7 +67,7 @@ export async function loadLibrary() {
 
 export async function loadState() {
   const st = await (await fetch('/api/state')).json();
-  st.history ||= []; st.hidden ||= []; st.positions ||= {}; st.settings ||= {};
+  st.history ||= []; st.hidden ||= []; st.positions ||= {}; st.settings ||= {}; st.skips ||= {};
   S.state = st;
   S.likes = new Set(st.likes);
   S.pins = new Set(st.pins);
@@ -284,14 +284,57 @@ function buildMixes() {
   const cutoff = Date.now() - 60 * 864e5;
   const forgotten = Object.entries(plays).filter(([id, n]) => n >= 3 && (S.state.lastPlayed[id] || 0) < cutoff && S.byId.has(id) && ok(id)).map((x) => x[0]);
   if (forgotten.length >= 10) out.push({ id: 'forgotten', name: 'Forgotten Favourites', kind: 'Mix', tracks: shuffleArr(forgotten, seedFor('forgotten', 3)).slice(0, 50), color: '#c2417a', desc: 'Songs you used to love and haven\u2019t heard in months' });
-  S.genres.slice(0, 8).forEach((g) => {
+  const T = taste();
+  const topG = [...S.genres].sort((a, b) => (T.genre.get(b.name) || 0) - (T.genre.get(a.name) || 0) || b.tracks.length - a.tracks.length).slice(0, 8);
+  topG.forEach((g) => {
     const id = 'g-' + slug(g.name);
-    const pick = shuffleArr(g.tracks.filter(ok), seedFor(id, hashHue(g.name) * 7919)).slice(0, 50);
+    const rnd = seedFor(id, hashHue(g.name) * 7919);
+    const pool = g.tracks.filter((tid) => ok(tid) && !recentlySkipped(tid)).map((tid) => [Math.pow(rnd(), 1 / (1 + Math.max(0, songLove(S.byId.get(tid))) * 3)), tid]).sort((a, b) => b[0] - a[0]).map((x) => x[1]);
+    const pick = spreadArtists(capArtist(pool, 3).slice(0, 50));
     out.push({ id, name: `${g.name} Mix`, kind: 'Mix', tracks: pick, color: MIX_COLORS[hashHue(g.name) % MIX_COLORS.length], genre: g.name });
   });
   for (const d of [1950, 1960, 1970, 1980, 1990, 2000, 2010]) {
     const ids = S.tracks.filter((t) => t.c === MUSIC && t.y >= d && t.y < d + 10 && ok(t.i)).map((t) => t.i);
     if (ids.length >= 30) out.push({ id: 'dec' + d, name: `${String(d).slice(2)}s Mix`, kind: 'Decade', tracks: shuffleArr(ids, seedFor('dec' + d, d)).slice(0, 60), color: MIX_COLORS[(d / 10) % MIX_COLORS.length], desc: `The best of the ${d}s from your shelves` });
+  }
+  // ---- Your Mix 1–6, like Spotify's Daily Mixes: each is one corner of your taste — favourites from a
+  // group of artists you love, blended with similar artists (from your compilations, playlists and
+  // listening sessions) that you play less.
+  const fav = [...T.artist.entries()].filter(([k, v]) => v > 0 && S.artistByKey.has(k)).sort((a, b) => b[1] - a[1]).slice(0, 40).map((x) => x[0]);
+  const domG = new Map();
+  const domGenre = (ak) => { if (domG.has(ak)) return domG.get(ak); const c = new Map(); for (const tid of S.artistByKey.get(ak)?.tracks || []) { const g = S.byId.get(tid)?.g; if (g) c.set(g, (c.get(g) || 0) + 1); } const g = [...c.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || ''; domG.set(ak, g); return g; };
+  const used = new Set(); let mixN = 0;
+  for (const lead of fav) {
+    if (used.has(lead) || mixN >= 6) continue;
+    const g = domGenre(lead);
+    const cluster = [lead, ...fav.filter((k) => k !== lead && !used.has(k) && (artistSim(lead, k) > 0.12 || (g && domGenre(k) === g)))].slice(0, 6);
+    cluster.forEach((k) => used.add(k));
+    const near = new Map();
+    for (const a of cluster) for (const [b, sm] of similarArtists(a, 25)) if (!cluster.includes(b) && S.artistByKey.has(b)) near.set(b, Math.max(near.get(b) || 0, sm));
+    if (g) for (const ar of S.artists) if (!cluster.includes(ar.key) && !near.has(ar.key) && near.size < 25 && domGenre(ar.key) === g && ar.tracks.length >= 3) near.set(ar.key, 0.05);
+    const id = 'daily' + (mixN + 1), rnd = seedFor(id, 4242 + mixN * 31);
+    const pickFrom = (aks, favour) => { const pool = []; for (const a of aks) for (const tid of S.artistByKey.get(a)?.tracks || []) { const t = S.byId.get(tid); if (!t || !ok(tid) || t.du < 45 || recentlySkipped(tid)) continue; pool.push([Math.pow(rnd(), 1 / (1 + Math.max(0, songLove(t)) * favour)), tid]); } return pool.sort((a, b) => b[0] - a[0]).map((x) => x[1]); };
+    const familiar = capArtist(pickFrom(cluster, 4), 7).slice(0, 30);
+    const discover = capArtist(pickFrom([...near.keys()].sort((a, b) => near.get(b) - near.get(a)).slice(0, 15), 1), 3).slice(0, 20);
+    const tracks = spreadArtists(blend(familiar, discover));
+    if (tracks.length < 15) continue;
+    mixN++;
+    out.push({ id, name: `Your Mix ${mixN}`, kind: 'Mix', auto: true, tracks, color: MIX_COLORS[(mixN * 3) % MIX_COLORS.length] });
+  }
+  // ---- Discover Amber (like Discover Weekly): songs you've never played, by artists similar to your favourites
+  if (fav.length >= 3) {
+    const near = new Map(), top = new Set(fav.slice(0, 10));
+    for (const a of fav.slice(0, 20)) for (const [b, sm] of similarArtists(a, 30)) if (!top.has(b) && S.artistByKey.has(b)) near.set(b, (near.get(b) || 0) + sm);
+    const rnd = seedFor('discover-amber', 777);
+    const pool = [];
+    for (const [b, w] of near) for (const tid of S.artistByKey.get(b).tracks) { const t = S.byId.get(tid); if (!plays[tid] && ok(tid) && t.du >= 60 && !recentlySkipped(tid)) pool.push([Math.pow(rnd(), 1 / (0.2 + w)), tid]); }
+    const tracks = spreadArtists(capArtist(pool.sort((a, b) => b[0] - a[0]).map((x) => x[1]), 2).slice(0, 30));
+    if (tracks.length >= 15) out.push({ id: 'discover-amber', name: 'Discover Amber', kind: 'Mix', tracks, color: '#3d8bff', desc: 'Songs you\u2019ve never played, by artists like the ones you love' });
+    // ---- Hidden Gems: the songs by your favourite artists that you've never played
+    const rnd2 = seedFor('gems', 991), gems = [];
+    for (const a of fav.slice(0, 25)) for (const tid of S.artistByKey.get(a).tracks) { const t = S.byId.get(tid); if (!plays[tid] && !S.likes.has(tid) && ok(tid) && t.du >= 60) gems.push([rnd2(), tid]); }
+    const gt = spreadArtists(capArtist(gems.sort((a, b) => b[0] - a[0]).map((x) => x[1]), 3).slice(0, 40));
+    if (gt.length >= 15) out.push({ id: 'gems', name: 'Hidden Gems', kind: 'Mix', tracks: gt, color: '#c2417a', desc: 'Songs by your favourite artists that you haven\u2019t played yet' });
   }
   const unplayed = S.tracks.filter((t) => t.c === MUSIC && !plays[t.i] && ok(t.i));
   out.push({ id: 'discover', name: 'Rediscover', kind: 'Mix', tracks: shuffleArr(unplayed, seedFor('discover', 11)).slice(0, 60).map((t) => t.i), color: '#7b61ff', desc: 'Songs from your CDs you\u2019ve never played in Amber' });
@@ -310,7 +353,7 @@ export function mixes() {
       if (tracks.length >= Math.min(8, m.tracks.length)) m = { ...m, tracks };
       else changed = true;
     } else if (!m.live) changed = true;
-    if (m.genre) m.desc = artistsDesc(m.tracks);
+    if (m.genre || m.auto) m.desc = artistsDesc(m.tracks);
     return m;
   });
   if (changed) { S.state.mixCache = { kept: true, list: out.filter((m) => !m.live).map(({ id, tracks }) => ({ id, tracks })) }; saveState(['mixCache']); }
@@ -413,6 +456,32 @@ export function madeLists() {
   // Greatest Hits of your collection
   const hits = all.filter((s) => s.hits >= 2).sort(byScore);
   if (hits.length >= 20) out.push({ id: 'greatest', name: 'Your Greatest Hits', kind: 'Playlist', style: 'ess', tracks: interleave(pickCapped(hits, (s) => s.t.ak, 2, 100), (s) => s.t.ak).map((s) => s.id), color: '#d4a017', desc: 'The songs that turn up on the most of your CDs' });
+  // Moods & moments — by genre, title words or length, ranked like the Essentials
+  const albumOf = (t) => t.album?.name || '';
+  const MOODS = [
+    ['mood-chill', 'Chill Lounge', '#2bb6a3', 'Slow down: lounge, ambient and new age from your shelves', (t) => /new age|lounge|ambient|chill|easy listening|relax/i.test(t.g || '')],
+    ['mood-jazz', 'Jazz Café', '#d4a017', 'Smoky, easy jazz and blues', (t) => /jazz|blues|swing|bossa/i.test(t.g || '')],
+    ['mood-party', 'Dance Party', '#e94e77', 'Disco, house and dance-floor fillers', (t) => /dance|house|disco|club|techno|electro/i.test(t.g || '')],
+    ['mood-rock', 'Rock Classics', '#c2417a', 'The big rock songs from before 2000', (t) => /rock/i.test(t.g || '') && t.y && t.y < 2000],
+    ['mood-movies', 'Movie Magic', '#7b61ff', 'Soundtracks and film themes', (t) => /soundtrack|film|score|musical/i.test(t.g || '') || /motion picture|soundtrack|bande originale/i.test(albumOf(t))],
+    ['mood-world', 'World Tour', '#ff8a3d', 'Latin, oriental, African and more from around the world', (t) => /world|latin|oriental|african|arab|marocain|reggae|indian|flamenco|salsa|ra[iï]\b/i.test(t.g || '')],
+    ['mood-french', 'French Café', '#3d8bff', 'Chanson and French pop', (t) => /french|chanson|vari[eé]t[eé]/i.test(t.g || '')],
+    ['mood-rnb', 'Hip-Hop & R&B', '#4caf50', 'Beats, rhymes and soul', (t) => /rap|hip.?hop|r&b|rnb|soul|funk/i.test(t.g || '')],
+    ['mood-classical', 'Classical Calm', '#8e7cc3', 'Peaceful classical pieces', (t) => /classical|baroque|opera/i.test(t.g || '')],
+    ['mood-love', 'Love Songs', '#e94e77', 'Songs about love, in every language', (t) => /\b(love|lover|amour|amor|amore|heart|coeur|cœur|kiss|darling)\b/i.test(t.t)],
+    ['mood-xmas', 'Christmas', '#c62828', 'Festive songs from your collection', (t) => /christmas|no[eë]l\b|xmas|santa|jingle|sleigh|snowman|reindeer|mistletoe/i.test(t.t + ' ' + albumOf(t))],
+    ['mood-live', 'Live & Unplugged', '#795548', 'Concert recordings and acoustic versions', (t, s) => s.ids.some((id) => { const v = S.byId.get(id); return /\blive\b|unplugged|acoustic|in concert|en concert/i.test(v.t + ' ' + albumOf(v)); })],
+    ['mood-long', 'Deep Listening', '#37474f', 'Long songs to get lost in — 7 minutes and up', (t) => t.du >= 420 && t.du < 1800],
+    ['mood-quick', 'Quick Hits', '#ff7043', 'Short and sweet — every song under 3 minutes', (t) => t.du >= 80 && t.du < 180],
+  ];
+  for (const [id, name, color, desc, pred] of MOODS) {
+    const list = all.filter((s) => pred(s.t, s)).sort(byScore);
+    if (list.length < 25) continue;
+    out.push({ id, name, kind: 'Mood', style: 'ess', tracks: interleave(pickCapped(list, (s) => s.t.ak, 2, 60), (s) => s.t.ak).map((s) => s.id), color, desc });
+  }
+  // One-Hit Wonders: artists you own exactly one song by
+  const ohw = S.artists.filter((a) => a.tracks.length === 1 && !S.hidden.has(a.tracks[0]) && S.byId.get(a.tracks[0])?.du >= 90).map((a) => a.tracks[0]).sort((x, y) => hashHue(x) - hashHue(y));
+  if (ohw.length >= 25) out.push({ id: 'mood-ohw', name: 'One-Hit Wonders', kind: 'Mood', style: 'ess', tracks: ohw.slice(0, 80), color: '#00897b', desc: 'Artists you own exactly one song by' });
   // Recently Added (last 60 days)
   const recent = S.tracks.filter((t) => t.ad && t.ad > Date.now() - 60 * 864e5 && !S.hidden.has(t.i)).sort((a, b) => b.ad - a.ad || (a.album?.name || '').localeCompare(b.album?.name || '') || (a.n || 0) - (b.n || 0));
   if (recent.length >= 5) out.push({ id: 'added', name: 'Recently Added', kind: 'Playlist', style: 'ess', tracks: recent.slice(0, 200).map((t) => t.i), color: '#2bb6a3', desc: 'Everything new in your library from the last 60 days' });
@@ -434,3 +503,142 @@ export const fmtTime = (s) => { s = Math.max(0, Math.floor(s || 0)); const m = M
 export const fmtLong = (s) => { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return h ? `${h} hr ${m} min` : `${m} min`; };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const hashHue = (s) => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
+
+
+// ================================================================= Taste: what you actually love
+// Like Spotify, Amber learns from what you do, not only from what you own. Songs you finish count for
+// them, songs you skip in the first 30 seconds count against them, likes and playlists count most, and
+// recent listening counts more than old. Artists that turn up together — on the same compilation CD, in
+// the same playlist of yours, or played back to back — are treated as similar, the way Spotify learns
+// "similar" from millions of playlists.
+const VARIOUS = /^(unknown artist|various artists?|various|va|divers|artistes divers|compilation)?$/;
+let tasteMem = null;
+export function recordSkip(id) {
+  const sk = (S.state.skips ||= {});
+  sk[id] = [((sk[id] || [])[0] || 0) + 1, Date.now()];
+  const keys = Object.keys(sk);
+  if (keys.length > 4000) keys.sort((a, b) => sk[a][1] - sk[b][1]).slice(0, keys.length - 4000).forEach((k) => delete sk[k]);
+  saveState(['skips']);
+}
+export function taste() {
+  const h = S.state.history || [];
+  const sig = `${S.tracks.length}|${h.length >> 3}|${S.likes.size}|${S.state.playlists.length}|${S.state.playlists.reduce((n, p) => n + p.tracks.length, 0)}|${Object.keys(S.state.skips || {}).length}`;
+  if (tasteMem && tasteMem.sig === sig) return tasteMem;
+  const now = Date.now(), DAY = 864e5;
+  const track = new Map(), artist = new Map(), genre = new Map();
+  const add = (m, k, v) => { if (k) m.set(k, (m.get(k) || 0) + v); };
+  const seen = new Set();
+  for (const [id, ts, secs] of h) {
+    const t = S.byId.get(id); if (!t) continue; seen.add(id);
+    const done = t.du ? Math.min(1, secs / t.du) : 0.5;
+    const w = (done >= 0.8 ? 1 : done >= 0.4 ? 0.5 : secs < 30 ? -0.4 : 0.1) * Math.pow(0.5, (now - ts) / (60 * DAY));
+    add(track, id, w); add(artist, t.ak, w); add(genre, t.g, w);
+  }
+  for (const [id, n] of Object.entries(S.state.plays || {})) {   // older plays, from before the listening log
+    if (seen.has(id)) continue; const t = S.byId.get(id); if (!t) continue;
+    const w = Math.min(n, 10) * 0.25; add(track, id, w); add(artist, t.ak, w * 0.6); add(genre, t.g, w * 0.4);
+  }
+  for (const [id, [n, last]] of Object.entries(S.state.skips || {})) {
+    const t = S.byId.get(id); if (!t) continue;
+    const w = -0.8 * Math.min(n, 5) * Math.pow(0.5, (now - last) / (90 * DAY));
+    add(track, id, w); add(artist, t.ak, w * 0.2); add(genre, t.g, w * 0.1);
+  }
+  for (const id of S.likes) { const t = S.byId.get(id); if (t) { add(track, id, 3); add(artist, t.ak, 1.5); add(genre, t.g, 0.8); } }
+  for (const p of S.state.playlists) for (const id of p.tracks) { const t = S.byId.get(id); if (t) { add(track, id, 1); add(artist, t.ak, 0.4); add(genre, t.g, 0.25); } }
+  for (const k of [...artist.keys()]) if (VARIOUS.test(k)) artist.delete(k);
+  // artist ↔ artist links
+  const co = new Map();
+  const link = (a, b, w) => { if (a === b) return; let m = co.get(a); if (!m) co.set(a, (m = new Map())); m.set(b, (m.get(b) || 0) + w); };
+  const group = (aks, w) => { const u = [...new Set(aks)].filter((k) => k && !VARIOUS.test(k)).slice(0, 40); if (u.length < 2) return; const each = w / Math.sqrt(u.length); for (const a of u) for (const b of u) link(a, b, each); };
+  for (const al of S.albums) if (al.c === MUSIC && al.tracks.length >= 4) { const aks = al.tracks.map((id) => S.byId.get(id)?.ak); if (new Set(aks).size >= 3) group(aks, 1); }
+  for (const p of S.state.playlists) group(p.tracks.map((id) => S.byId.get(id)?.ak), 2);
+  let prev = null;
+  for (const [id, ts, secs] of h) {
+    const t = S.byId.get(id);
+    if (!t || secs < 30 || VARIOUS.test(t.ak)) { prev = null; continue; }
+    if (prev && ts - prev.end < 30 * 60e3 && prev.ak !== t.ak) { link(prev.ak, t.ak, 0.3); link(t.ak, prev.ak, 0.3); }
+    prev = { ak: t.ak, end: ts + secs * 1000 };
+  }
+  const tot = new Map(); for (const [a, m] of co) { let s = 0; for (const v of m.values()) s += v; tot.set(a, s); }
+  let maxA = 1, maxT = 1; for (const v of artist.values()) maxA = Math.max(maxA, v); for (const v of track.values()) maxT = Math.max(maxT, v);
+  tasteMem = { sig, track, artist, genre, co, tot, maxA, maxT };
+  return tasteMem;
+}
+// how alike two artists are, 0…1
+export function artistSim(a, b) {
+  if (!a || !b) return 0; if (a === b) return 1;
+  const T = taste(), w = T.co.get(a)?.get(b);
+  return w ? Math.min(1, (w / Math.sqrt((T.tot.get(a) || 1) * (T.tot.get(b) || 1))) * 3) : 0;
+}
+export function similarArtists(ak, n = 15) {
+  const m = taste().co.get(ak); if (!m) return [];
+  return [...m.keys()].map((b) => [b, artistSim(ak, b)]).sort((x, y) => y[1] - x[1]).slice(0, n);
+}
+// how much you like a song, about -1…1 (0 = no opinion yet)
+export function songLove(t) {
+  if (!t) return 0;
+  const T = taste();
+  return Math.max(-1, Math.min(1, (T.track.get(t.i) || 0) / Math.max(2, T.maxT * 0.5) + ((T.artist.get(t.ak) || 0) / T.maxA) * 0.5));
+}
+export const recentlySkipped = (id) => { const s = S.state.skips?.[id]; return !!s && s[0] >= 2 && Date.now() - s[1] < 45 * 864e5; };
+// list helpers for the mixes
+function capArtist(ids, cap) { const n = new Map(), out = []; for (const id of ids) { const a = S.byId.get(id)?.ak; const c = n.get(a) || 0; if (c >= cap) continue; n.set(a, c + 1); out.push(id); } return out; }
+function blend(a, b) { const out = []; let i = 0, j = 0; while (i < a.length || j < b.length) { for (let k = 0; k < 3 && i < a.length; k++) out.push(a[i++]); for (let k = 0; k < 2 && j < b.length; k++) out.push(b[j++]); } return out; }
+function spreadArtists(ids) {
+  const out = [], rest = [...ids];
+  while (rest.length) {
+    const last = out.slice(-2).map((id) => S.byId.get(id)?.ak);
+    let i = rest.findIndex((id) => !last.includes(S.byId.get(id)?.ak));
+    out.push(...rest.splice(i < 0 ? 0 : i, 1));
+  }
+  return out;
+}
+
+// ================================================================= CDs & compilations
+// Every various-artists CD (and multi-artist CDs not tagged that way), sorted into a shelf by style,
+// with numbered series (Buddha-Bar, Café del Mar, NRJ…) kept together.
+const CD_CATS = [
+  ['lounge', 'Lounge & Chill', /new age|lounge|ambient|chill|easy/i, /buddha|caf[eé] del mar|lounge|chill|\bzen\b|relax|\bspa\b|h[oô]tel|costes|saint-germain|essential elements|ambiance|nirvana|galaxy/i],
+  ['soundtracks', 'Soundtracks', /soundtrack|film|score|musical/i, /motion picture|soundtrack|bande originale|\bost\b|forrest gump|lion king|moulin rouge|\bfilms?\b|movie/i],
+  ['dance', 'Dance & Club', /dance|house|disco|club|techno|electro/i, /dance|disco|\bnrj\b|club|floor|party|clubbing/i],
+  ['jazz', 'Jazz & Blues', /jazz|blues|swing|bossa/i, /jazz|blues/i],
+  ['world', 'World', /world|latin|oriental|african|arab|marocain|reggae|indian|flamenco/i, /latino?|arabia|india|africa|orient|sahara|barrio|salsa|tango|brazil|cuba|lambada/i],
+  ['french', 'French', /french|chanson|vari/i, /fran[cç]ais|chanson|qu[eé]bec|paris|ind[eé]tendances/i],
+  ['rnb', 'Hip-Hop & R&B', /rap|hip|r&b|rnb|soul|funk/i, /r ?& ?b|\brap\b|hip.?hop|soul|funk/i],
+  ['classical', 'Classical', /classical|baroque|opera/i, /classi|mozart|bach|op[eé]ra|symphon/i],
+  ['rock', 'Rock & Pop', /rock|pop/i, /rock|\bpop\b|hits|love generation|^now\b/i],
+];
+export const CD_CAT_NAMES = Object.fromEntries([...CD_CATS.map((c) => [c[0], c[1]]), ['other', 'More compilations']]);
+function seriesOf(name) {
+  let b = name.split(/\s+[-–:]\s+|\s*\(|\s*\[/)[0].trim();
+  b = b.replace(/\s+(vol(ume)?\.?\s*\S+|cd\s*\d+|disc\s*\d+|compil\b.*|part\s*\d+)\b.*$/i, '');
+  b = b.replace(/[\s.]+\d+([\s-]\d+)?\s*$/, '').replace(/\s+[IVX]{1,5}\s*$/, '').replace(/\s+vol\.?\S*$/i, '').trim();
+  b = b.replace(/[\s,;:.\-–]+$/, '');
+  return b || name;
+}
+let cdMem = null;
+export function cds() {
+  const sig = `${S.albums.length}|${S.tracks.length}`;
+  if (cdMem && cdMem.sig === sig) return cdMem;
+  const list = [];
+  for (const al of S.albums) {
+    if (al.c !== MUSIC || al.kind === 'singles') continue;
+    const tr = al.tracks.map((id) => S.byId.get(id)).filter(Boolean);
+    if (tr.length < 3) continue;
+    const various = /^(various|va$|divers|artistes divers|compilation)/i.test(al.artist || '');
+    const distinct = new Set(tr.map((t) => t.ak)).size;
+    if (!various && !(tr.length >= 6 && distinct >= Math.max(4, tr.length * 0.6))) continue;
+    const gc = new Map(); for (const t of tr) if (t.g) gc.set(t.g, (gc.get(t.g) || 0) + 1);
+    const g = [...gc.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    const cat = CD_CATS.find((c) => c[3].test(al.name)) || CD_CATS.find((c) => g && c[2].test(g));
+    list.push({ al, cat: cat ? cat[0] : 'other', series: seriesOf(al.name) });
+  }
+  const byName = (a, b) => a.al.name.localeCompare(b.al.name, undefined, { numeric: true });
+  const groups = new Map();
+  for (const x of list) { const k = norm(x.series).replace(/[^a-z0-9]+/g, ' ').trim(); if (!groups.has(k)) groups.set(k, { key: k.replace(/ /g, '-'), name: x.series, items: [] }); groups.get(k).items.push(x); }
+  const series = [...groups.values()].filter((s) => s.items.length >= 2).sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name));
+  for (const s of series) s.items.sort(byName);
+  const cats = Object.entries(CD_CAT_NAMES).map(([key, name]) => ({ key, name, items: list.filter((x) => x.cat === key).sort((a, b) => a.series.localeCompare(b.series) || byName(a, b)) })).filter((c) => c.items.length);
+  cdMem = { sig, list, series, cats };
+  return cdMem;
+}

@@ -123,7 +123,7 @@ async function fetchData(name, onProgress) {
 
 // ------------------------------------------------------------------ library + state
 let LIB = null, libStats = null, pathOf = new Map(), notHere = [];
-const LOCAL_KEYS = ['recent', 'settings', 'session', 'positions', 'recentSearches', 'mixCache', 'mixGen', 'pins'];
+const LOCAL_KEYS = ['recent', 'settings', 'session', 'positions', 'recentSearches', 'mixCache', 'mixGen', 'pins', 'skips'];
 const SHARED_KEYS = ['likes', 'playlists', 'plays', 'lastPlayed', 'hidden'];
 const DEFAULTS = { likes: [], playlists: [], plays: {}, lastPlayed: {}, recent: [], pins: [], history: [], hidden: [], positions: {}, mixCache: null, settings: { crossfade: 0, shuffleMode: 'fresh' }, session: null };
 let mac = {};       // the Mac's published state
@@ -247,6 +247,7 @@ function setPins(ids, on) {
   if (on) { for (const id of ids) if (!downloaded.has(id) && !dlQueue.includes(id)) dlQueue.push(id); pumpDownloads(); }
   else caches.open('amber-audio').then((c) => Promise.all(ids.map((id) => c.delete(BASE + 'audio/' + id).then(() => downloaded.delete(id)))));
 }
+const dlTries = new Map();
 async function pumpDownloads() {
   while (dlActive < 2 && dlQueue.length && navigator.onLine) {
     const id = dlQueue.shift(); dlActive++;
@@ -258,7 +259,7 @@ async function pumpDownloads() {
         const blob = await a.blob();
         await (await caches.open('amber-audio')).put(BASE + 'audio/' + id, new Response(blob, { headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': String(blob.size) } }));
         downloaded.add(id); dlBytes += blob.size;
-      } catch { /* try again next time the app opens */ }
+      } catch { dlTries.set(id, (dlTries.get(id) || 0) + 1); if (dlTries.get(id) < 3) setTimeout(() => { if (!downloaded.has(id) && !dlQueue.includes(id)) { dlQueue.push(id); pumpDownloads(); } }, 30000 * dlTries.get(id)); }
       finally { dlActive--; pumpDownloads(); }
     })();
   }

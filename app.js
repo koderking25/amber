@@ -3,6 +3,7 @@ import { icon } from './icons.js';
 import {
   S, on, loadLibrary, loadState, refreshStatus, refreshAvail, refreshPins, toggleLike, createPlaylist, addToPlaylist,
   playlist, esc, fmtTime, saveState, norm, setPinned, pinState, isAvail, movePlaylistTrack, mixes, toggleHidden,
+  cds, mix,
 } from './store.js';
 import {
   P, onPlayer, toggle, next, prev, seek, seekBy, setVolume, toggleMute, toggleShuffle, cycleRepeat, getUpcoming,
@@ -104,6 +105,7 @@ function renderSidebar() {
   if (libFilter === 'all') rows += `<div class="side-sec">Library</div>`;
   if (show('library')) {
     rows += row('/library/albums', `<div class="icon-tile" style="width:100%;height:100%;background:var(--elev)">${icon('disc', 20)}</div>`, 'Albums', `${S.albums.filter((a) => a.c === 'music').length.toLocaleString()} albums`, null);
+    { const n = cds().list.length; if (n) rows += row('/library/cds', `<div class="icon-tile" style="width:100%;height:100%;background:linear-gradient(135deg,#2bb6a3,#1d5f8a)">${icon('disc', 20)}</div>`, 'CDs & Compilations', `${n.toLocaleString()} compilation CDs`, null); }
     rows += row('/library/artists', `<div class="icon-tile" style="width:100%;height:100%;background:var(--elev)">${icon('user', 20)}</div>`, 'Artists', `${S.artists.length.toLocaleString()} artists`, null, { round: true });
     rows += row('/library/songs', `<div class="icon-tile" style="width:100%;height:100%;background:var(--elev)">${icon('music', 20)}</div>`, 'Songs', `${(collCounts.music || 0).toLocaleString()} songs`, 'songs:all');
     rows += row('/library/genres', `<div class="icon-tile" style="width:100%;height:100%;background:var(--elev)">${icon('grid', 20)}</div>`, 'Genres', `${S.genres.length} genres`, null);
@@ -212,22 +214,26 @@ addEventListener('pointerdown', (e) => {
   e.preventDefault();
   dragging = bar; bar.classList.add('drag');
   const isVol = bar.id.includes('vol');
+  const live = () => (bar.isConnected ? bar : document.getElementById(bar.id)) || bar;
   const set = (ev) => {
-    const r = $('.track', bar).getBoundingClientRect();
+    const b = live(), r = $('.track', b).getBoundingClientRect();
+    if (!r.width) return k;
     const k = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
-    $('.fill', bar).style.width = k * 100 + '%'; $('.knob', bar).style.left = k * 100 + '%';
+    $('.fill', b).style.width = k * 100 + '%'; $('.knob', b).style.left = k * 100 + '%'; b.classList.add('drag');
     if (isVol) setVolume(k);
     else { const c = bar.id === 'fp-seek' ? $('#fp-cur') : $('#t-cur'); if (c) c.textContent = fmtTime(k * P.duration); }
     return k;
   };
-  let k = set(e);
+  let k = isVol ? P.volume : (P.duration ? P.time / P.duration : 0);
+  k = set(e);
   const move = (ev) => { k = set(ev); };
-  const up = () => {
-    removeEventListener('pointermove', move); removeEventListener('pointerup', up);
-    bar.classList.remove('drag'); dragging = null;
-    if (!isVol) seek(k * P.duration);
+  const up = (ev) => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+    live().classList.remove('drag'); dragging = null;
+    if (!isVol && ev.type !== 'pointercancel') seek(k * P.duration);
+    if (isVol) renderPlayer();
   };
-  addEventListener('pointermove', move); addEventListener('pointerup', up);
+  addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
 });
 
 // ================================================================= queue panel
@@ -236,7 +242,9 @@ function renderQueue() {
   const panel = $('#queue-panel');
   panel.hidden = !queueOpen;
   if (!queueOpen) return;
+  const keep = $('.q-scroll', panel)?.scrollTop || 0;
   panel.innerHTML = `<div class="q-head"><h3>Queue</h3><button class="cbtn" data-act="queue">${icon('close', 18)}</button></div><div class="q-scroll">${queueBody()}</div>`;
+  if (keep) $('.q-scroll', panel).scrollTop = keep;
 }
 function queueBody() {
   const t = S.byId.get(P.current);
@@ -371,7 +379,7 @@ onPlayer((w) => {
   if (w === 'sleep') { const el = $('#sleep-left'); const lbl = sleepLabel(); if (el && el.textContent !== lbl) renderPlayer(); else if (!el) renderPlayer(); return; }
   if (w === 'time') { if (isNative && Date.now() - lastPost > 5000) postState(); return updateTime(); }
   if (isNative && (w === 'state' || w === 'track')) postState();
-  if (w === 'track' || w === 'state' || w === 'volume') renderPlayer();
+  if (w === 'track' || w === 'state' || (w === 'volume' && !dragging)) renderPlayer();
   if (w === 'track' || w === 'queue' || w === 'state') { if (queueOpen) renderQueue(); }
   if (w === 'track' || w === 'state') {
     for (const b of $$('[data-shuffle]')) b.classList.toggle('on', ctxIsCurrent(b.dataset.shuffle) && P.shuffle);
@@ -541,7 +549,7 @@ document.addEventListener('input', (e) => {
     clearTimeout(window.__st);
     clearTimeout(window.__rq);
     if (q.trim().length >= 2) window.__rq = setTimeout(() => { const v = q.trim(); S.state.recentSearches = [v, ...(S.state.recentSearches || []).filter((x) => x.toLowerCase() !== v.toLowerCase() && !v.toLowerCase().startsWith(x.toLowerCase()))].slice(0, 10); saveState(['recentSearches']); }, 1800);
-    window.__st = setTimeout(() => { const h = '/search' + (q ? '?q=' + encodeURIComponent(q) : ''); if (route.name === 'search') { history.replaceState(null, '', '#' + h); render(true); } else location.hash = h; }, 90);
+    window.__st = setTimeout(() => { const only = route.name === 'search' && route.params.get('only'); const h = '/search' + (q ? '?q=' + encodeURIComponent(q) + (only ? '&only=' + encodeURIComponent(only) : '') : ''); if (route.name === 'search') { history.replaceState(null, '', '#' + h); render(true); } else location.hash = h; }, 90);
   }
   if (el.dataset.findin != null) {
     const q = norm(el.value).trim(); let shown = 0;
@@ -580,7 +588,7 @@ function playFromList(l, idx) {
 }
 function ctxNameFor(key) {
   const [type, ...rest] = (key || '').split(':'); const id = rest.join(':');
-  return { album: () => S.albumById.get(id)?.name, artist: () => S.artistByKey.get(id)?.name, playlist: () => playlist(id)?.name, liked: () => 'Liked Songs', search: () => `“${id}”`, genre: () => id, collection: () => S.collections[id], downloads: () => 'Downloaded', mac: () => 'On This Mac', songs: () => 'Songs', mix: () => mixes().find((m) => m.id === id)?.name, suggest: () => 'Recommended' }[type]?.() || '';
+  return { album: () => S.albumById.get(id)?.name, artist: () => S.artistByKey.get(id)?.name, playlist: () => playlist(id)?.name, liked: () => 'Liked Songs', search: () => `“${id}”`, genre: () => id, collection: () => S.collections[id], downloads: () => 'Downloaded', mac: () => 'On This Mac', songs: () => 'Songs', mix: () => mix(id)?.name, suggest: () => 'Recommended' }[type]?.() || '';
 }
 
 // selection
