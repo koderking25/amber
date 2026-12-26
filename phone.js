@@ -2,6 +2,7 @@
 // There's no Mac engine to talk to, so this file plays its part: it signs in to your OneDrive,
 // answers the app's /api/* requests itself, and hands audio + covers to the service worker (sw.js),
 // which streams them straight from OneDrive. Your Mac keeps "Amber App Data" in OneDrive up to date.
+import { lookupLyrics } from './lrclib.js';
 const BASE = new URL('./', location.href).href;
 const FOLDER = 'Amber App Data';
 const AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
@@ -216,6 +217,17 @@ async function handleApi(url, init) {
     return J({ ok: true });
   }
   if (p === '/api/status') return J(status());
+  if (p.startsWith('/api/lyrics/')) {   // lyrics come straight from LRCLIB and are kept on the phone
+    const u = new URL(url, location.href), id = p.split('/').pop(), key = BASE + 'lyrics/' + id;
+    const c = await caches.open('amber-lyrics');
+    const hit = await c.match(key);
+    if (hit) { const j = await hit.json(); if (!j.none || Date.now() - j.at < 14 * 864e5) return J(j); }
+    try {
+      const r = { ...(await lookupLyrics({ a: u.searchParams.get('a'), t: u.searchParams.get('t'), d: +u.searchParams.get('d') || 0 })), at: Date.now() };
+      await c.put(key, new Response(JSON.stringify(r)));
+      return J(r);
+    } catch { return J({ none: true, offline: true }); }
+  }
   if (p === '/api/available') {
     if (navigator.onLine) return J({ all: true, except: notHere });
     return J({ all: false, ids: [...downloaded] });

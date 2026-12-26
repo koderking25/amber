@@ -33,10 +33,14 @@ export async function loadLibrary() {
     t.q = norm(`${t.t} ${t.a} ${t.album?.name || ''}`);
   }
   for (const a of S.albums) {
+    a.img = a.ao ? 'o-' + a.id : a.id;   // a cover found online gets its own file name
     a.q = norm(`${a.name} ${a.artist}`);
     a.duration = a.tracks.reduce((n, id) => n + (S.byId.get(id)?.du || 0), 0);
     a.ak = artistKey(a.artist);
   }
+  // each song's picture: its own cover when one was found online (songs from YouTube), else its album's
+  for (const t of S.tracks) t.img = t.ta ? 't-' + t.i : t.album?.art ? t.album.img : null;
+  S.artistInfo = new Map(Object.entries(lib.artistInfo || {}).map(([n, v]) => [artistKey(n), v]));
   // Artists (music only, so podcasts/sfx don't clutter)
   const arts = new Map();
   for (const t of S.tracks) {
@@ -52,7 +56,9 @@ export async function loadLibrary() {
     a.albums = [...a.albums].map((id) => S.albumById.get(id)).filter(Boolean);
     a.own = a.albums.filter((al) => al.ak === a.key);
     const withArt = (a.own.find((x) => x.art) || a.albums.find((x) => x.art));
-    a.art = withArt ? withArt.id : null;
+    a.art = withArt ? withArt.img : null;
+    a.info = S.artistInfo.get(a.key) || null;
+    a.photo = a.info?.img || null;
     a.q = norm(a.name);
     delete a.names;
     return a;
@@ -641,4 +647,27 @@ export function cds() {
   const cats = Object.entries(CD_CAT_NAMES).map(([key, name]) => ({ key, name, items: list.filter((x) => x.cat === key).sort((a, b) => a.series.localeCompare(b.series) || byName(a, b)) })).filter((c) => c.items.length);
   cdMem = { sig, list, series, cats };
   return cdMem;
+}
+
+
+// ================================================================= Lyrics
+const lyrMem = new Map();
+export function getLyrics(t) {
+  if (!t) return Promise.resolve({ none: true });
+  if (lyrMem.has(t.i)) return lyrMem.get(t.i);
+  const p = fetch(`/api/lyrics/${t.i}?` + new URLSearchParams({ a: t.a || '', t: t.t || '', d: String(Math.round(t.du || 0)) }))
+    .then((r) => r.json()).catch(() => ({ none: true, offline: true }));
+  lyrMem.set(t.i, p);
+  p.then((r) => { if (r.offline) lyrMem.delete(t.i); });
+  return p;
+}
+export function parseLrc(s) {
+  const out = [];
+  for (const line of String(s || '').split(/\r?\n/)) {
+    const tags = [...line.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    if (!tags.length) continue;
+    const text = line.replace(/\[[^\]]*\]/g, '').trim();
+    for (const m of tags) out.push({ t: +m[1] * 60 + +m[2], text });
+  }
+  return out.sort((a, b) => a.t - b.t);
 }

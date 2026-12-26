@@ -353,3 +353,18 @@ body.phone #fullplayer .pp.loading { animation: none; background: var(--accent);
 body.phone #fullplayer .pp.loading .i { animation: none; opacity: .4; }
 body.phone #fullplayer .pp.loading::after { content: ""; position: absolute; inset: 6px; border-radius: 50%; border: 3px solid rgba(0,0,0,.2); border-top-color: #111; animation: spin .8s linear infinite; }
 body.phone #fullplayer .pp { position: relative; }
+
+/* artist banner + about card on the phone */
+body.phone .artist-banner { min-height: 0; height: 400px; }
+body.phone .artist-banner .ab-meta { padding-top: 0; padding-bottom: 18px; }
+body.phone .artist-banner .ab-name { font-size: 44px; margin: 4px 0 8px; }
+body.phone .artist-banner .ab-name.long { font-size: 34px; }
+body.phone .artist-banner .hero-sub { font-size: 13px; }
+body.phone .about-card .ac-img { height: 220px; }
+body.phone .about-card.has-img .ac-img::after { top: 100px; height: 120px; }
+body.phone .about-card p { font-size: 14px; }
+/* lyrics card in Now Playing: its own scrolling window, like Spotify's */
+body.phone #fullplayer .fp-list.lyr-mode { max-height: min(520px, 62vh); overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+body.phone .lyrics { padding-bottom: 180px; }
+body.phone .lyrics p { font-size: 21px; padding: 6px 8px; }
+body.phone .lyrics p:hover { color: inherit; }

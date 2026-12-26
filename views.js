@@ -2,10 +2,10 @@
 import { icon } from './icons.js';
 import {
   S, esc, fmtLong, fmtTime, greeting, mixes, mix, madeLists, thisIsFor, search, playlist, daySeed, shuffleArr, pinState, setPinned,
-  hashHue, norm, saveState, refreshStatus, addToPlaylist, createPlaylist, movePlaylistTrack, isAvail, cds,
+  hashHue, norm, saveState, refreshStatus, addToPlaylist, createPlaylist, movePlaylistTrack, isAvail, cds, similarArtists,
 } from './store.js';
 import {
-  $, go, albumArt, artistArt, collageArt, mixArt, likedArt, collArt, COLL_META, artColor, fab, albumCard, artistCard,
+  $, go, albumArt, trackArt, artistArt, collageArt, mixArt, likedArt, collArt, COLL_META, artColor, fab, albumCard, artistCard,
   mixCard, playlistCard, collCard, shelf, trackList, virtualList, trackRow, registerList, contextIds, toast,
   editPlaylist, artistOrder, prompt,
 } from './ui.js';
@@ -18,7 +18,7 @@ const seededRand = (seed) => { let s = seed >>> 0 || 1; return () => ((s = (s * 
 const MUSIC = 'music';
 
 function heroColor(albumId, el) {
-  artColor(albumId).then((c) => { if (c) { el.style.setProperty('--hc', c); setHeader(c); } });
+  artColor(S.albumById.get(albumId)?.img || albumId).then((c) => { if (c) { el.style.setProperty('--hc', c); setHeader(c); } });
 }
 
 function actions(key, ids, { shuffle = true, download = true, extra = '' } = {}) {
@@ -125,7 +125,7 @@ export function searchView(q) {
     const conf = {
       artist: () => ({ art: `<div class="art round">${artistArt(x)}</div>`, t: x.name, tag: 'Artist', s: '', go: '/artist/' + encodeURIComponent(x.key), key: 'artist:' + x.key }),
       album: () => ({ art: `<div class="art">${albumArt(x)}</div>`, t: x.name, tag: 'Album', s: x.artist, go: '/album/' + x.id, key: 'album:' + x.id }),
-      song: () => ({ art: `<div class="art">${albumArt(x.album)}</div>`, t: x.t, tag: 'Song', s: x.a, go: '/album/' + x.al, key: 'track:' + x.i }),
+      song: () => ({ art: `<div class="art">${trackArt(x, false)}</div>`, t: x.t, tag: 'Song', s: x.a, go: '/album/' + x.al, key: 'track:' + x.i }),
       // your own playlists live at /playlist/…, Amber's (This Is, mixes, Greatest Hits…) at /mix/…
       playlist: () => x.kind
         ? ({ art: `<div class="art">${mixArt(x)}</div>`, t: x.name, tag: x.kind === 'Mix' || x.kind === 'Decade' ? 'Mix' : 'Playlist', s: 'Amber', go: '/mix/' + x.id, key: 'mix:' + x.id })
@@ -149,7 +149,7 @@ export function searchView(q) {
 }
 function browse() {
   const tile = (name, color, art, go) => `<div class="gtile" data-go="${go}" style="background:${color}">${esc(name)}${art || ''}</div>`;
-  const gArt = (g) => { const al = g.tracks.map((id) => S.byId.get(id)?.album).find((a) => a?.art); return al ? `<img src="art/${al.id}_s.jpg" alt="">` : ''; };
+  const gArt = (g) => { const al = g.tracks.map((id) => S.byId.get(id)?.album).find((a) => a?.art); return al ? `<img src="art/${al.img}_s.jpg" alt="">` : ''; };
   const collCounts = {}; for (const t of S.tracks) collCounts[t.c] = (collCounts[t.c] || 0) + 1;
   const rq = S.state.recentSearches || [];
   const made = madeLists();
@@ -203,7 +203,7 @@ export function library(tab = 'albums', params) {
       ${virtualList(ids, 'songs:all', { sort: { key: sortKey, dir } })}`;
     window.__songsIds = ids;
   } else if (tab === 'genres') {
-    body = `<div class="tiles" style="margin-top:14px">${S.genres.map((g) => { const al = g.tracks.map((id) => S.byId.get(id)?.album).find((a) => a?.art); return `<div class="gtile" data-go="/genre/${encodeURIComponent(g.name)}" style="background:hsl(${hashHue(g.name)} 58% 38%)">${esc(g.name)}<div style="font:600 13px var(--font);opacity:.8;margin-top:6px">${g.tracks.length} songs</div>${al ? `<img src="art/${al.id}_s.jpg" alt="">` : ''}</div>`; }).join('')}</div>`;
+    body = `<div class="tiles" style="margin-top:14px">${S.genres.map((g) => { const al = g.tracks.map((id) => S.byId.get(id)?.album).find((a) => a?.art); return `<div class="gtile" data-go="/genre/${encodeURIComponent(g.name)}" style="background:hsl(${hashHue(g.name)} 58% 38%)">${esc(g.name)}<div style="font:600 13px var(--font);opacity:.8;margin-top:6px">${g.tracks.length} songs</div>${al ? `<img src="art/${al.img}_s.jpg" alt="">` : ''}</div>`; }).join('')}</div>`;
   } else if (tab === 'cds') {
     body = cdsBody(params);
   } else if (tab === 'playlists') {
@@ -262,22 +262,40 @@ export function artist(key) {
   const lk = registerList(order, ck, {});
   const appears = ar.albums.filter((a) => a.ak !== key);
   const own = [...ar.own].sort((a, b) => (b.year || 0) - (a.year || 0));
+  const albums = own.filter((a) => a.tracks.length > 3), singles = own.filter((a) => a.tracks.length <= 3);
   const arts = ar.albums.filter((a) => a.art).slice(0, 6);
-  setTimeout(() => artColor(ar.art).then((c) => c && (view().style.setProperty('--hc', c), setHeader(c))), 0);
-  return `<div class="hero artist-hero">
+  const info = ar.info || {}, photo = ar.photo;
+  const fans = info.fans ? (info.fans >= 1e6 ? (info.fans / 1e6).toFixed(info.fans >= 1e7 ? 0 : 1) + 'M' : info.fans >= 1e3 ? Math.round(info.fans / 1e3) + 'K' : String(info.fans)) : '';
+  const similar = similarArtists(key, 40).map(([k]) => S.artistByKey.get(k)).filter((a) => a && a.key !== key && a.tracks.length >= 2).slice(0, 16);
+  const sub = `${ar.tracks.length} song${ar.tracks.length === 1 ? '' : 's'} in your library • ${own.length} album${own.length === 1 ? '' : 's'}${appears.length ? ` • on ${appears.length} compilation${appears.length === 1 ? '' : 's'}` : ''}`;
+  setTimeout(() => artColor(photo || ar.art).then((c) => c && (view().style.setProperty('--hc', c), setHeader(c))), 0);
+  const hero = photo
+    ? `<div class="artist-banner"><div class="ab-img" style="background-image:url(art/${photo}.jpg)"></div><div class="ab-shade"></div>
+        <div class="ab-meta pad"><div class="hero-type">${icon('check', 14)} Artist</div>
+        <h1 class="ab-name${ar.name.length > 18 ? ' long' : ''}">${esc(ar.name)}</h1>
+        <div class="hero-sub">${fans ? `<b>${fans}</b> fans on Deezer • ` : ''}${sub}</div></div></div>`
+    : `<div class="hero artist-hero">
       ${ar.art ? `<div class="backdrop" style="background-image:url(art/${ar.art}.jpg)"></div>` : `<div class="backdrop" style="background:hsl(${hashHue(key)} 50% 30%)"></div>`}
-      ${arts.length >= 3 ? `<div class="backdrop-grid">${[...arts, ...arts].slice(0, 6).map((a) => `<img src="art/${a.id}_s.jpg" alt="">`).join('')}</div>` : ''}
+      ${arts.length >= 3 ? `<div class="backdrop-grid">${[...arts, ...arts].slice(0, 6).map((a) => `<img src="art/${a.img}_s.jpg" alt="">`).join('')}</div>` : ''}
       <div class="hero-art round" style="width:200px;height:200px">${artistArt(ar)}</div>
       <div class="hero-meta"><div class="hero-type">${icon('check', 14)} Artist in your library</div>
       <h1 class="hero-title${ar.name.length > 22 ? ' long' : ''}">${esc(ar.name)}</h1>
-      <div class="hero-sub">${ar.tracks.length} songs • ${own.length} album${own.length === 1 ? '' : 's'}${appears.length ? ` • on ${appears.length} compilation${appears.length === 1 ? '' : 's'}` : ''}</div></div></div>
+      <div class="hero-sub">${sub}</div></div></div>`;
+  const about = info.bio || photo ? `<section class="pad about-artist"><h2 class="h2" style="margin-bottom:14px">About</h2>
+      <div class="about-card${photo ? ' has-img' : ''}" onclick="this.classList.toggle('open')">${photo ? `<div class="ac-img" style="background-image:url(art/${photo}.jpg)"></div>` : ''}
+        <div class="ac-body">${fans ? `<div class="ac-fans"><b>${fans}</b> fans on Deezer</div>` : ''}${info.about ? `<div class="ac-about">${esc(info.about)}</div>` : ''}
+        ${info.bio ? `<p>${esc(info.bio)}</p>` : ''}${info.wiki ? `<a class="ac-more" href="${esc(info.wiki)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">Read more on Wikipedia ${icon('chevronRight', 14)}</a>` : ''}</div></div></section>` : '';
+  return `${hero}
     ${actions(ck, order)}
     <section class="pad"><h2 class="h2" style="margin-bottom:12px">Popular</h2></section>
     <div class="tracks no-album" data-popular>${popular.slice(0, 5).map((id, i) => trackRow(S.byId.get(id), i, lk, { mode: 'noalbum' })).join('')}</div>
     ${popular.length > 5 ? `<div class="pad" style="margin-top:8px"><button class="pill-btn" data-morepop="${esc(key)}">See more</button></div>` : ''}
-    ${(() => { const ti = thisIsFor(key); return ti ? shelf('Artist playlists', mixCard(ti) + `<div class="card" data-radio-artist="${esc(key)}"><div class="art"><div class="mix-cover" style="--c:hsl(${hashHue(key)} 45% 35%)">${ar.art ? `<img class="bgimg" src="art/${ar.art}.jpg" alt="">` : ''}<div class="kind">Radio</div><div class="lbl">${esc(ar.name)} Radio</div><div class="bar"></div></div></div><div class="t">${esc(ar.name)} Radio</div><div class="s">Similar songs from your library</div></div>`) : ''; })()}
-    ${own.length ? shelf('Albums', own.map((a) => albumCard(a, `${a.year || ''}${a.year ? ' • ' : ''}${a.tracks.length <= 3 ? 'Single' : 'Album'}`)).join('')) : ''}
+    ${(() => { const ti = thisIsFor(key); const radio = `<div class="card" data-radio-artist="${esc(key)}"><div class="art"><div class="mix-cover" style="--c:hsl(${hashHue(key)} 45% 35%)">${photo || ar.art ? `<img class="bgimg" src="art/${photo || ar.art}.jpg" alt="">` : ''}<div class="kind">Radio</div><div class="lbl">${esc(ar.name)} Radio</div><div class="bar"></div></div></div><div class="t">${esc(ar.name)} Radio</div><div class="s">Similar songs from your library</div></div>`; return shelf('Artist playlists', (ti ? mixCard(ti) : '') + radio); })()}
+    ${albums.length ? shelf('Albums', albums.map((a) => albumCard(a, `${a.year || ''}${a.year ? ' • ' : ''}Album`)).join('')) : ''}
+    ${singles.length ? shelf('Singles & EPs', singles.map((a) => albumCard(a, `${a.year || ''}${a.year ? ' • ' : ''}Single`)).join('')) : ''}
     ${appears.length ? shelf('Appears on', appears.map((a) => albumCard(a, a.artist)).join('')) : ''}
+    ${similar.length ? shelf('Fans also like', similar.map(artistCard).join(''), { sub: 'Artists that share your CDs and playlists' }) : ''}
+    ${about}
     ${order.length > 10 ? `<section class="shelf"><div class="pad shelf-head"><h2 class="h2">All songs</h2></div>${trackList(order, ck, { mode: 'noalbum', head: true })}</section>` : ''}`;
 }
 export function morePopular(key) {
@@ -477,7 +495,7 @@ export function stats(range = '30') {
   const ar = artists.slice(0, 6).map((e, i) => { const a = S.artistByKey.get(e.k); const t = S.tracks.find((x) => x.ak === e.k); const name = a?.name || t?.pa || e.k;
     return `<div class="stat-artist" ${a ? `data-go="/artist/${encodeURIComponent(e.k)}"` : ''}><div class="cov round">${a ? artistArt(a) : ''}</div><div class="rank">${i + 1}</div><b>${esc(name)}</b><small>${Math.round(e.secs / 60).toLocaleString()} min</small></div>`; }).join('');
   const topIds = songs.slice(0, 50).map((e) => e.k);
-  const songRows = songs.slice(0, 10).map((e, i) => { const t = S.byId.get(e.k); return `<div class="stat-song" data-playids="${topIds.join(',')}" data-start="${i}"><span class="rank">${i + 1}</span><div class="cov">${albumArt(t.album, true)}</div><div class="meta"><b>${esc(t.t)}</b><small>${esc(t.a)}</small></div><span class="muted">${e.n} play${e.n === 1 ? '' : 's'}</span></div>`; }).join('');
+  const songRows = songs.slice(0, 10).map((e, i) => { const t = S.byId.get(e.k); return `<div class="stat-song" data-playids="${topIds.join(',')}" data-start="${i}"><span class="rank">${i + 1}</span><div class="cov">${trackArt(t, true)}</div><div class="meta"><b>${esc(t.t)}</b><small>${esc(t.a)}</small></div><span class="muted">${e.n} play${e.n === 1 ? '' : 's'}</span></div>`; }).join('');
   const alb = albums.slice(0, 8).map((e) => S.albumById.get(e.k)).filter(Boolean).map((a) => albumCard(a)).join('');
   return head + `<div class="pad">
     <div class="stat-tiles">

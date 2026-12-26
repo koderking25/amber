@@ -79,11 +79,12 @@ export function placeholder(name, seed, small = false) {
 }
 export function albumArt(al, small = false) {
   if (!al) return placeholder('♪', 'x', true);
-  return al.art ? `<img src="art/${al.id}${small ? '_s' : ''}.jpg" loading="lazy" decoding="async" alt="">` : placeholder(al.name, al.id, small);
+  return al.art ? `<img src="art/${al.img || al.id}${small ? '_s' : ''}.jpg" loading="lazy" decoding="async" alt="">` : placeholder(al.name, al.id, small);
 }
-export const trackArt = (t, small = true) => albumArt(t?.album, small);
+export const trackArt = (t, small = true) => (t?.ta ? `<img src="art/${t.img}${small ? '_s' : ''}.jpg" loading="lazy" decoding="async" alt="">` : albumArt(t?.album, small));
 export function artistArt(ar, small = false) {
-  return ar?.art ? `<img src="art/${ar.art}${small ? '_s' : ''}.jpg" loading="lazy" decoding="async" alt="">` : placeholder(ar?.name || '?', ar?.key, true);
+  const im = ar?.photo || ar?.art;
+  return im ? `<img src="art/${im}${small ? '_s' : ''}.jpg" loading="lazy" decoding="async" alt="">` : placeholder(ar?.name || '?', ar?.key, true);
 }
 export function collageArt(ids, seed, small = false, label = '') {
   const albums = []; const seen = new Set();
@@ -95,12 +96,12 @@ export function collageArt(ids, seed, small = false, label = '') {
 export function mixArt(m) {
   if (m.style === 'thisis') {
     // four album covers from the top songs, fanned out, like Spotify's
-    const arts = [...new Set(m.tracks.map((id) => S.byId.get(id)?.album).filter((a) => a?.art).map((a) => a.id))].slice(0, 4);
+    const arts = [...new Set(m.tracks.map((id) => S.byId.get(id)?.album).filter((a) => a?.art).map((a) => a.img))].slice(0, 4);
     const name = m.name.replace(/^This Is /, '');
     return `<div class="mix-cover thisis" style="--c:${m.color}"><div class="fan">${arts.map((id, i) => `<img src="art/${id}_s.jpg" style="--i:${i};--n:${arts.length}" loading="lazy" alt="">`).join('')}</div><div class="ti-top">THIS IS</div><div class="lbl">${esc(name)}</div></div>`;
   }
-  const t = m.tracks.map((id) => S.byId.get(id)).find((x) => x?.album?.art);
-  return `<div class="mix-cover" style="--c:${m.color}">${t ? `<img class="bgimg" src="art/${t.album.id}.jpg" loading="lazy" alt="">` : ''}<div class="kind">${esc(m.kind)}</div><div class="lbl">${esc(m.name)}</div><div class="bar"></div></div>`;
+  const t = m.tracks.map((id) => S.byId.get(id)).find((x) => x?.img);
+  return `<div class="mix-cover" style="--c:${m.color}">${t ? `<img class="bgimg" src="art/${t.img}.jpg" loading="lazy" alt="">` : ''}<div class="kind">${esc(m.kind)}</div><div class="lbl">${esc(m.name)}</div><div class="bar"></div></div>`;
 }
 export function likedArt(small = false) {
   return `<div class="icon-tile" style="width:100%;height:100%;background:linear-gradient(135deg,#ffb23f,#ff5f6d 55%,#7b2ff7)">${icon('heartFill', small ? 18 : 64)}</div>`;

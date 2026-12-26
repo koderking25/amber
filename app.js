@@ -3,7 +3,7 @@ import { icon } from './icons.js';
 import {
   S, on, loadLibrary, loadState, refreshStatus, refreshAvail, refreshPins, toggleLike, createPlaylist, addToPlaylist,
   playlist, esc, fmtTime, saveState, norm, setPinned, pinState, isAvail, movePlaylistTrack, mixes, toggleHidden,
-  cds, mix,
+  cds, mix, getLyrics, parseLrc,
 } from './store.js';
 import {
   P, onPlayer, toggle, next, prev, seek, seekBy, setVolume, toggleMute, toggleShuffle, cycleRepeat, getUpcoming,
@@ -204,6 +204,7 @@ function updateTime() {
   for (const el of $$('#t-cur, #fp-cur')) el.textContent = fmtTime(P.time);
   for (const el of $$('#t-dur')) el.textContent = fmtTime(P.duration);
   const r = $('#fp-rem'); if (r) r.textContent = '-' + fmtTime(Math.max(0, P.duration - P.time));
+  syncLyrics();
 }
 
 // scrubbing (seek + volume), shared by bar & full player
@@ -264,7 +265,7 @@ function openFull() {
   // draw only what's visible during the slide-up; the long Up Next list fills in once it has finished
   fpOpen = true; fpLight = true; const el = $('#fullplayer'); el.classList.remove('closing'); el.classList.add('opening'); renderFull(); el.hidden = false;
   setTimeout(() => el.classList.remove('opening'), 700);
-  clearTimeout(fpFill); fpFill = setTimeout(() => { fpLight = false; const l = $('#fullplayer .fp-list'); if (fpOpen && l) l.innerHTML = fpTab === 'next' ? queueBody() : fpInfo(S.byId.get(P.current)); }, 520);
+  clearTimeout(fpFill); fpFill = setTimeout(() => { fpLight = false; const l = $('#fullplayer .fp-list'); if (fpOpen && l) { l.innerHTML = fpPanel(S.byId.get(P.current)); l.classList.toggle('lyr-mode', fpTab === 'lyrics'); } }, 520);
 }
 let fpLight = false, fpFill = 0;
 function closeFull() {
@@ -277,7 +278,7 @@ function renderFull() {
   const t = S.byId.get(P.current); if (!t) return closeFull();
   const prevShown = fpShown; fpShown = P.current;
   const al = t.album;
-  const bg = al?.art ? `url(art/${al.id}.jpg)` : `linear-gradient(135deg, hsl(${(al?.id || 'x').charCodeAt(0) * 7 % 360} 60% 40%), #111)`;
+  const bg = t.img ? `url(art/${t.img}.jpg)` : `linear-gradient(135deg, hsl(${(al?.id || 'x').charCodeAt(0) * 7 % 360} 60% 40%), #111)`;
   const vol = P.muted ? 0 : P.volume;
   const keep = { inner: $('#fullplayer .fp-inner')?.scrollTop || 0, list: $('#fullplayer .fp-list')?.scrollTop || 0 };
   $('#fullplayer').innerHTML = `
@@ -285,7 +286,7 @@ function renderFull() {
     <button class="fp-close" data-closefull title="Close (Esc)">${icon('chevronDown', 22)}</button>
     <div class="fp-inner">
       <div class="fp-left">
-        <div class="fp-art${P.playing ? '' : ' paused'}" id="fp-art">${al?.art ? `<img class="lo" src="art/${al.id}_s.jpg" alt=""><img class="hi" src="art/${al.id}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al)}</div>
+        <div class="fp-art${P.playing ? '' : ' paused'}" id="fp-art">${t.img ? `<img class="lo" src="art/${t.img}_s.jpg" alt=""><img class="hi" src="art/${t.img}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al)}</div>
         <div class="fp-ctl">
           <div class="fp-title-row"><div class="meta"><div class="fp-t">${esc(t.t)}</div><div class="fp-a"><a href="#/artist/${encodeURIComponent(t.ak)}" data-closefull>${esc(t.a)}</a> — <a href="#/album/${t.al}" data-closefull>${esc(al?.name || '')}</a></div></div>
             <button class="cbtn heart${S.likes.has(t.i) ? ' on' : ''}" data-like="${t.i}" style="color:rgba(255,255,255,.85)">${icon(S.likes.has(t.i) ? 'heartFill' : 'heart', 26)}</button>
@@ -303,8 +304,8 @@ function renderFull() {
         </div>
       </div>
       <div class="fp-right">
-        <div class="fp-tabs"><button class="${fpTab === 'next' ? 'on' : ''}" data-fptab="next">Up Next</button><button class="${fpTab === 'info' ? 'on' : ''}" data-fptab="info">About</button></div>
-        <div class="fp-list">${fpLight ? '' : fpTab === 'next' ? queueBody() : fpInfo(t)}</div>
+        <div class="fp-tabs"><button class="${fpTab === 'next' ? 'on' : ''}" data-fptab="next">Up Next</button><button class="${fpTab === 'lyrics' ? 'on' : ''}" data-fptab="lyrics">Lyrics</button><button class="${fpTab === 'info' ? 'on' : ''}" data-fptab="info">About</button></div>
+        <div class="fp-list${fpTab === 'lyrics' ? ' lyr-mode' : ''}">${fpLight ? '' : fpPanel(t)}</div>
       </div>
     </div>`;
   const inner = $('#fullplayer .fp-inner'), list = $('#fullplayer .fp-list');
@@ -312,7 +313,7 @@ function renderFull() {
   // a new song: the cover slides in from the side you skipped towards
   if (prevShown && prevShown !== P.current) { const art = $('#fp-art'); art?.style.setProperty('--from', (window.__skipDir || 1) > 0 ? '40%' : '-40%'); art?.classList.add('art-in'); }
   window.__skipDir = 0;
-  paintGlow(al);
+  paintGlow(t);
 }
 // next/previous while Now Playing is open: change only what differs (cover, words, heart) instead of
 // rebuilding the whole screen, so a skip is one smooth movement; the long Up Next list follows a moment later
@@ -321,7 +322,7 @@ function updateFull() {
   if (!t || !$('#fp-art', fp)) return renderFull();
   fpShown = P.current;
   const al = t.album, art = $('#fp-art', fp);
-  art.innerHTML = al?.art ? `<img class="lo" src="art/${al.id}_s.jpg" alt=""><img class="hi" src="art/${al.id}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al);
+  art.innerHTML = t.img ? `<img class="lo" src="art/${t.img}_s.jpg" alt=""><img class="hi" src="art/${t.img}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al);
   art.style.transition = art.style.transform = art.style.opacity = '';
   art.style.setProperty('--from', (window.__skipDir || 1) > 0 ? '40%' : '-40%');
   art.classList.remove('art-in'); void art.offsetWidth; art.classList.add('art-in');
@@ -335,14 +336,14 @@ function updateFull() {
   const heart = $('.fp-title-row [data-like]', fp);
   if (heart) { const on = S.likes.has(t.i); heart.dataset.like = t.i; heart.classList.toggle('on', on); heart.innerHTML = icon(on ? 'heartFill' : 'heart', 26); }
   syncFullButtons(); updateTime();
-  clearTimeout(fpFill); fpFill = setTimeout(() => { const l = $('#fullplayer .fp-list'); if (fpOpen && l) l.innerHTML = fpTab === 'next' ? queueBody() : fpInfo(S.byId.get(P.current)); }, 380);
-  paintGlow(al, true);
+  clearTimeout(fpFill); fpFill = setTimeout(() => { const l = $('#fullplayer .fp-list'); if (fpOpen && l) { l.innerHTML = fpPanel(S.byId.get(P.current)); l.classList.toggle('lyr-mode', fpTab === 'lyrics'); } }, 380);
+  paintGlow(t, true);
 }
 // soft colour background behind Now Playing: the cover drawn at 12×12 pixels and stretched, which looks
 // like a heavy blur but costs nothing to draw (a live blur filter made the screen stutter)
-function paintGlow(al, cross = false) {
-  const bg = $('#fullplayer .fp-bg'); if (!bg || !al?.art) return;
-  const img = new Image(); img.src = `art/${al.id}_s.jpg`;
+function paintGlow(t, cross = false) {
+  const bg = $('#fullplayer .fp-bg'); if (!bg || !t?.img) return;
+  const img = new Image(); img.src = `art/${t.img}_s.jpg`;
   img.decode().then(() => {
     if (!bg.isConnected) return;
     const c = document.createElement('canvas'); c.width = c.height = 12;
@@ -360,6 +361,45 @@ function syncFullButtons() {
   const a = $('#fp-art'); if (a) a.classList.toggle('paused', !P.playing);
   const b = $('#fullplayer [data-act="toggle"]'); if (b) b.innerHTML = icon(P.playing ? 'pause' : 'play', 46);
 }
+function fpPanel(t) { return fpTab === 'next' ? queueBody() : fpTab === 'lyrics' ? lyricsPanel(t) : fpInfo(t); }
+// ---- synced lyrics: the line being sung is lit up and kept in view; tap a line to jump there
+let lyrLines = null, lyrIdx = -1, lyrUserScroll = 0;
+function lyricsPanel(t) {
+  lyrLines = null; lyrIdx = -1;
+  setTimeout(() => fillLyrics(t), 0);
+  return `<div class="lyrics" data-lyr="${t.i}"><div class="lyr-msg">Looking for lyrics…</div></div>`;
+}
+async function fillLyrics(t) {
+  const r = await getLyrics(t);
+  const el = $(`#fullplayer .lyrics[data-lyr="${t.i}"]`); if (!el) return;
+  const lines = r.synced ? parseLrc(r.synced) : null;
+  if (lines?.length) {
+    lyrLines = lines; lyrIdx = -1;
+    el.dataset.synced = '1';
+    el.innerHTML = lines.map((l, i) => `<p data-t="${l.t}" data-i="${i}">${l.text ? esc(l.text) : '<span class="lyr-gap">♪</span>'}</p>`).join('') + '<div class="lyr-src">Lyrics from LRCLIB</div>';
+    syncLyrics(true);
+  } else if (r.plain) el.innerHTML = `<div class="lyr-plain">${esc(r.plain).replace(/\n/g, '<br>')}</div><div class="lyr-src">Lyrics from LRCLIB · not synced to the music</div>`;
+  else el.innerHTML = `<div class="lyr-msg">${r.instrumental ? 'This one’s an instrumental — just enjoy the music.' : r.offline ? 'Lyrics need an internet connection the first time.' : 'No lyrics found for this song.'}</div>`;
+}
+function syncLyrics(jump = false) {
+  if (!lyrLines || !fpOpen || fpTab !== 'lyrics') return;
+  const el = $('#fullplayer .lyrics[data-synced]'); if (!el) return;
+  const now = (P.time || 0) + 0.25;
+  let i = -1; for (let k = 0; k < lyrLines.length && lyrLines[k].t <= now; k++) i = k;
+  if (i === lyrIdx && !jump) return;
+  const ps = el.children;
+  if (lyrIdx >= 0 && ps[lyrIdx]) ps[lyrIdx].classList.remove('on');
+  for (let k = Math.max(0, Math.min(i, lyrIdx) - 1); k < Math.max(i, lyrIdx) + 1 && k < lyrLines.length; k++) ps[k]?.classList.toggle('past', k < i);
+  if (jump) for (let k = 0; k < lyrLines.length; k++) ps[k]?.classList.toggle('past', k < i);
+  lyrIdx = i;
+  const cur = ps[i]; if (cur) cur.classList.add('on');
+  const box = $('#fullplayer .fp-list');
+  if (box && Date.now() - lyrUserScroll > 3500) {
+    const target = cur ? box.scrollTop + cur.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight * 0.36 : 0;
+    box.scrollTo({ top: Math.max(0, target), behavior: jump ? 'auto' : 'smooth' });
+  }
+}
+for (const ev of ['wheel', 'touchmove']) addEventListener(ev, (e) => { if (e.target.closest?.('.lyrics')) lyrUserScroll = Date.now(); }, { passive: true });
 function fpInfo(t) {
   const al = t.album;
   const row = (k, v) => (v ? `<h4>${k}</h4><div>${esc(v)}</div>` : '');
@@ -502,6 +542,7 @@ document.addEventListener('click', async (e) => {
   if ((x = a('[data-fullplayer]'))) return openFull();
   if ((x = a('[data-closefull]'))) { closeFull(); if (x.dataset.go) return go(x.dataset.go); if (x.tagName !== 'A') return; }
   if ((x = a('[data-fptab]'))) { fpTab = x.dataset.fptab; return renderFull(); }
+  if ((x = a('.lyrics[data-synced] p[data-t]'))) { lyrUserScroll = 0; seek(+x.dataset.t); if (!P.playing) toggle(); return; }
   if ((x = a('[data-fpmenu]'))) { const r = x.getBoundingClientRect(); return trackMenu([P.current], r.left - 180, r.top - 300); }
   if ((x = a('[data-qx]'))) { e.stopPropagation(); return removeUpcoming(window.__q[+x.dataset.qx]); }
   if ((x = a('[data-qi]'))) return jumpTo(window.__q[+x.dataset.qi]);

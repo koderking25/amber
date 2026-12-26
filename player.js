@@ -147,6 +147,19 @@ window.amberSaveNow = saveEverythingNow; // the Mac app calls this just before q
 setInterval(() => { if (listenAcc > 120) { const id = listenId; flushListen(); listenId = id; listenStart = Date.now(); } }, 60000);
 export function toggle() { P.playing ? pause() : play(); }
 
+// Watchdog: if the sound stalls in the middle of a song (a hiccup reading the file, the network or the
+// Bluetooth route), pick up again exactly where it stopped instead of going silent.
+let wdPos = -1, wdSince = 0;
+setInterval(() => {
+  const d = cur();
+  if (!P.playing || !P.current || d.paused || d.ended || fading || P.loopB != null) { wdPos = -1; wdSince = 0; return; }
+  if (d.currentTime !== wdPos) { wdPos = d.currentTime; wdSince = Date.now(); return; }
+  if (wdSince && Date.now() - wdSince > 6000 && d.currentTime < (P.duration || Infinity) - 2) {
+    wdSince = Date.now();
+    load(P.current, { at: d.currentTime });
+  }
+}, 1000);
+
 function upcoming(n = 50) {
   const out = [...P.up.map((x) => ({ id: x, user: true }))];
   for (let i = P.pos + 1; i < P.seq.length && out.length < n; i++) out.push({ id: P.seq[i], user: false, idx: i });
@@ -374,13 +387,13 @@ function updateMediaSession(t) {
   const al = t.album;
   try {
     // relative to the page (on the phone the app lives in a sub-folder, so "art/" would point nowhere)
-    const artUrl = al?.art ? new URL(`art/${al.id}.jpg`, document.baseURI).href : '';
+    const artUrl = t.img ? new URL(`art/${t.img}.jpg`, document.baseURI).href : '';
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.t, artist: t.a, album: al?.name || '',
       artwork: artUrl ? [{ src: artUrl, sizes: '600x600', type: 'image/jpeg' }] : [],
     });
     // the phone supplies links iOS can fetch on its own (see phone.js)
-    if (al?.art && window.AmberArtFor) window.AmberArtFor(al.id).then((list) => {
+    if (t.img && window.AmberArtFor) window.AmberArtFor(t.img).then((list) => {
       if (!list.length || P.current !== t.i) return;
       navigator.mediaSession.metadata = new MediaMetadata({ title: t.t, artist: t.a, album: al?.name || '', artwork: list });
     }).catch(() => {});
