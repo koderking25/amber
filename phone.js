@@ -37,7 +37,7 @@ async function signIn(silent = false) {
   location.href = `${AUTH}/authorize?${q}`;
 }
 async function tokenCall(params) {
-  const r = await fetch(`${AUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId(), scope: SCOPES, ...params }) });
+  const r = await fetch(`${AUTH}/token`, { signal: AbortSignal.timeout(20000), method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId(), scope: SCOPES, ...params }) });
   const j = await r.json();
   if (!r.ok) throw Object.assign(new Error(j.error_description || j.error || 'sign-in failed'), { code: j.error });
   const tok = { access: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000, refresh: j.refresh_token || LS.get('tok')?.refresh };
@@ -67,7 +67,7 @@ async function token() {
 // ------------------------------------------------------------------ OneDrive (Graph)
 async function graph(path, opts = {}) {
   const tk = await token(); if (!tk) throw new Error('signed-out');
-  const r = await fetch(path.startsWith('http') ? path : 'https://graph.microsoft.com/v1.0' + path, { ...opts, headers: { Authorization: 'Bearer ' + tk, ...(opts.headers || {}) } });
+  const r = await fetch(path.startsWith('http') ? path : 'https://graph.microsoft.com/v1.0' + path, { signal: opts.body ? AbortSignal.timeout(60000) : AbortSignal.timeout(20000), ...opts, headers: { Authorization: 'Bearer ' + tk, ...(opts.headers || {}) } });
   return r;
 }
 async function meta(name) {
@@ -107,14 +107,31 @@ async function fetchData(name, onProgress) {
     const m = await meta(name); if (!m) return null;
     const cur = await cache.match(key);
     if (cur && cur.headers.get('x-etag') === m.etag) return null;
-    const r = await fetch(m.url);
-    if (!r.ok) throw new Error(`download ${name}: ${r.status}`);
     let blob;
-    if (onProgress && r.body && m.size) {
-      const rd = r.body.getReader(); const parts = []; let got = 0;
-      for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); got += value.length; onProgress(got / m.size); }
-      blob = new Blob(parts);
-    } else blob = await r.blob();
+    for (let attempt = 1; ; attempt++) {
+      const ac = new AbortController(); let stall = setTimeout(() => ac.abort(), 20000);
+      try {
+        const r = await fetch(m.url, { signal: ac.signal, cache: 'no-store' });
+        if (!r.ok) throw new Error(`download ${name}: ${r.status}`);
+        if (r.body) {
+          const rd = r.body.getReader(); const parts = []; let got = 0;
+          for (;;) {
+            const { done, value } = await rd.read(); if (done) break;
+            parts.push(value); got += value.length;
+            clearTimeout(stall); stall = setTimeout(() => ac.abort(), 20000);   // still moving: keep waiting
+            if (onProgress && m.size) onProgress(Math.min(1, got / m.size));
+          }
+          blob = new Blob(parts);
+        } else blob = await r.blob();
+        clearTimeout(stall);
+        break;
+      } catch (e) {
+        clearTimeout(stall);
+        if (attempt >= 3) throw new Error(e.name === 'AbortError' || e.name === 'TimeoutError' ? 'the download from OneDrive stalled' : e.message);
+        if (onProgress) onProgress(0);
+        await new Promise((ok) => setTimeout(ok, 1500 * attempt));
+      }
+    }
     await cache.put(key, new Response(blob, { headers: { 'x-etag': m.etag } }));
     return blob;
   };
@@ -316,7 +333,11 @@ function setupScreen(msg = '') {
   el.querySelector('#pg-signin')?.addEventListener('click', () => signIn(false));
   el.querySelector('#pg-save')?.addEventListener('click', () => { const v = el.querySelector('#pg-cid').value.trim(); if (/^[0-9a-f-]{36}$/i.test(v)) { LS.set('clientId', v); setupScreen(); } else el.querySelector('#pg-cid').style.borderColor = '#ff6b6b'; });
 }
-function loadingScreen(text, pct) { screen(`<h1>Amber</h1><p>${text}</p>${pct != null ? `<div class="pg-bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : '<div class="pg-spin"></div>'}`); }
+let slowT = null;
+function loadingScreen(text, pct) {
+  // if it's taking far too long, offer a way out instead of a spinner forever
+  clearTimeout(slowT);
+  slowT = setTimeout(() => { const g = $('#phone-gate .pg-in'); if (g && !$('#pg-retry')) g.insertAdjacentHTML('beforeend', '<p class="pg-small">This is taking longer than usual — your connection may be slow.</p><button class="pg-btn" id="pg-retry" onclick="location.reload()">Try again</button>'); }, 30000); screen(`<h1>Amber</h1><p>${text}</p>${pct != null ? `<div class="pg-bar"><i style="width:${Math.round(pct * 100)}%"></i></div>` : '<div class="pg-spin"></div>'}`); }
 
 // ------------------------------------------------------------------ phone settings page
 window.AmberPhone = {
