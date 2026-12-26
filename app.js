@@ -205,6 +205,7 @@ function updateTime() {
   for (const el of $$('#t-dur')) el.textContent = fmtTime(P.duration);
   const r = $('#fp-rem'); if (r) r.textContent = '-' + fmtTime(Math.max(0, P.duration - P.time));
   syncLyrics();
+  if (pv && isPhone()) tickPreview();
 }
 
 // scrubbing (seek + volume), shared by bar & full player
@@ -283,14 +284,14 @@ function renderFull() {
   const keep = { inner: $('#fullplayer .fp-inner')?.scrollTop || 0, list: $('#fullplayer .fp-list')?.scrollTop || 0 };
   $('#fullplayer').innerHTML = `
     <div class="fp-bg">${[0, 1, 2].map(() => `<div class="blob" style="background-image:${bg}"></div>`).join('')}</div><div class="fp-shade"></div>
-    <button class="fp-close" data-closefull title="Close (Esc)">${icon('chevronDown', 22)}</button>
+    <button class="fp-close" data-closefull title="Close (Esc)">${icon('chevronDown', 22)}</button>${isPhone() ? `<div class="fp-top">${fpTopHtml()}</div>` : ''}
     <div class="fp-inner">
       <div class="fp-left">
         <div class="fp-lyrhead"><div class="la">${t.img ? `<img src="art/${t.img}_s.jpg" alt="">` : albumArt(al, true)}</div>
           <div class="meta"><div class="fp-t">${esc(t.t)}</div><div class="fp-a">${esc(t.a)}</div></div>
           <button class="cbtn heart${S.likes.has(t.i) ? ' on' : ''}" data-like="${t.i}">${icon(S.likes.has(t.i) ? 'heartFill' : 'heart', 24)}</button>
           <button class="cbtn" data-fpmenu>${icon('more', 24)}</button></div>
-        <div class="fp-art${P.playing ? '' : ' paused'}" id="fp-art">${t.img ? `<img class="lo" src="art/${t.img}_s.jpg" alt=""><img class="hi" src="art/${t.img}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al)}</div>
+        <div class="fp-art${P.playing ? '' : ' paused'}" id="fp-art">${t.img ? `<img class="lo" src="art/${t.img}_s.jpg" alt=""><img class="hi" src="art/${t.img}.jpg" decoding="async" alt="" onload="this.classList.add('ok')">` : albumArt(al)}</div>${isPhone() ? '<button class="fp-lyrline" data-fplyr hidden></button>' : ''}
         <div class="fp-ctl">
           <div class="fp-title-row"><div class="meta"><div class="fp-t">${esc(t.t)}</div><div class="fp-a"><a href="#/artist/${encodeURIComponent(t.ak)}" data-closefull>${esc(t.a)}</a> — <a href="#/album/${t.al}" data-closefull>${esc(al?.name || '')}</a></div></div>
             <button class="cbtn heart${S.likes.has(t.i) ? ' on' : ''}" data-like="${t.i}" style="color:rgba(255,255,255,.85)">${icon(S.likes.has(t.i) ? 'heartFill' : 'heart', 26)}</button>
@@ -311,11 +312,18 @@ function renderFull() {
       <div class="fp-right">
         <div class="fp-tabs"><button class="${fpTab === 'next' ? 'on' : ''}" data-fptab="next">Up Next</button><button class="${fpTab === 'lyrics' ? 'on' : ''}" data-fptab="lyrics">Lyrics</button><button class="${fpTab === 'info' ? 'on' : ''}" data-fptab="info">About</button></div>
         <div class="fp-list${fpTab === 'lyrics' ? ' lyr-mode' : ''}">${fpLight ? '' : fpPanel(t)}</div>
-      </div>
+      </div>${isPhone() ? '<div class="fp-cards"></div>' : ''}
     </div>`;
   $('#fullplayer').classList.toggle('lyrics-on', fpTab === 'lyrics');
   const inner = $('#fullplayer .fp-inner'), list = $('#fullplayer .fp-list');
   if (inner) inner.scrollTop = keep.inner; if (list) list.scrollTop = keep.list;
+  if (isPhone()) {
+    fillCards(t); prevFor(t);
+    // the header gets the cover's colour behind it once you scroll down to the cards
+    const top = $('#fullplayer .fp-top');
+    inner?.addEventListener('scroll', () => { const on = inner.scrollTop > 24; if (top && top.classList.contains('solid') !== on) top.classList.toggle('solid', on); }, { passive: true });
+    top?.classList.toggle('solid', (inner?.scrollTop || 0) > 24);
+  }
   // a new song: the cover slides in from the side you skipped towards
   if (prevShown && prevShown !== P.current) { const art = $('#fp-art'); art?.style.setProperty('--from', (window.__skipDir || 1) > 0 ? '40%' : '-40%'); art?.classList.add('art-in'); }
   window.__skipDir = 0;
@@ -342,7 +350,8 @@ function updateFull() {
   const heart = $('.fp-title-row [data-like]', fp);
   if (heart) { const on = S.likes.has(t.i); heart.dataset.like = t.i; heart.classList.toggle('on', on); heart.innerHTML = icon(on ? 'heartFill' : 'heart', 26); }
   syncFullButtons(); updateTime();
-  clearTimeout(fpFill); fpFill = setTimeout(() => { const l = $('#fullplayer .fp-list'); if (fpOpen && l) { l.innerHTML = fpPanel(S.byId.get(P.current)); l.classList.toggle('lyr-mode', fpTab === 'lyrics'); } }, 380);
+  if (isPhone()) { const top = $('.fp-top', fp); if (top) top.innerHTML = fpTopHtml(); prevFor(t); const lh = $('.fp-lyrhead', fp); if (lh) { $('.la', lh).innerHTML = t.img ? `<img src="art/${t.img}_s.jpg" alt="">` : albumArt(al, true); $('.meta', lh).innerHTML = `<div class="fp-t">${esc(t.t)}</div><div class="fp-a">${esc(t.a)}</div>`; const h = $('[data-like]', lh); if (h) { const on = S.likes.has(t.i); h.dataset.like = t.i; h.classList.toggle('on', on); h.innerHTML = icon(on ? 'heartFill' : 'heart', 24); } } }
+  clearTimeout(fpFill); fpFill = setTimeout(() => { if (isPhone() && fpOpen) fillCards(S.byId.get(P.current)); const l = $('#fullplayer .fp-list'); if (fpOpen && l) { l.innerHTML = fpPanel(S.byId.get(P.current)); l.classList.toggle('lyr-mode', fpTab === 'lyrics'); } }, 380);
   paintGlow(t, true);
 }
 // soft colour background behind Now Playing: the cover drawn at 12×12 pixels and stretched, which looks
@@ -479,6 +488,90 @@ function hideHandoff(dismiss = false) {
   if (dismiss) handoffSess = null;
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(checkHandoff, 1200); });
+
+// ================================================================= phone Now Playing (Spotify-style)
+const isPhone = () => document.body.classList.contains('phone');
+const CTX_LABEL = { album: 'Album', artist: 'Artist', playlist: 'Playlist', liked: 'Playlist', mix: 'Mix', genre: 'Genre', collection: 'Collection', search: 'Search', downloads: 'Downloads', mac: 'Your Mac', radio: 'Radio', songs: 'Your library', suggest: 'Recommended' };
+function fpTopHtml() {
+  const c = P.ctx || {};
+  const type = c.type || (c.key || '').split(':')[0];
+  const id = c.id ?? (c.key || '').split(':').slice(1).join(':');
+  const href = { album: `#/album/${id}`, artist: `#/artist/${encodeURIComponent(id)}`, playlist: `#/playlist/${id}`, liked: '#/liked', mix: `#/mix/${id}`, genre: `#/genre/${encodeURIComponent(id)}`, collection: `#/collection/${id}`, downloads: '#/downloads', mac: '#/mac' }[type];
+  const name = c.name || ctxNameFor(c.key) || 'Your music';
+  return `<button class="cbtn" data-closefull aria-label="Close">${icon('chevronDown', 26)}</button>
+    <${href ? `a href="${href}" data-closefull` : 'div'} class="fp-from"><div class="k">Playing from ${esc((CTX_LABEL[type] || 'your library').toLowerCase())}</div><div class="n">${esc(name)}</div></${href ? 'a' : 'div'}>
+    <button class="cbtn" data-fpmenu aria-label="More">${icon('more', 24)}</button>`;
+}
+function npNext() {
+  const up = getUpcoming(3);
+  if (!up.length) return '<div class="npq-empty">Nothing queued — Amber will keep playing songs like this one.</div>';
+  return up.map((x) => { const tr = S.byId.get(x.id); return tr ? `<div class="npq-row" data-npjump="${tr.i}"><div class="cov">${trackArt(tr)}</div><div class="meta"><div class="n1">${esc(tr.t)}</div><div class="n2">${esc(tr.a)}</div></div></div>` : ''; }).join('');
+}
+const fmtFans = (n) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n));
+function fillCards(t) {
+  const box = $('#fullplayer .fp-cards'); if (!box || !t) return;
+  const al = t.album, ar = S.artistByKey.get(t.ak), info = ar?.info || {}, photo = ar?.photo || ar?.art;
+  const plays = S.state.plays?.[t.i] || 0, last = S.state.lastPlayed?.[t.i];
+  let first = 0; for (const [id, ts] of S.state.history || []) if (id === t.i) { first = ts; break; }
+  const d = (ts) => new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const src = S.state.pins?.includes?.(t.i) ? 'Downloaded to this phone' : S.status.mode === 'ssd' ? 'Playing from your SSD' : S.status.mode === 'cloud' ? 'Streaming from your OneDrive' : 'Playing from this device';
+  const story = plays ? `You've played this <b>${plays} time${plays === 1 ? '' : 's'}</b>${first ? ` — first on ${d(first)}` : ''}.` : `First time hearing this one${S.likes.has(t.i) ? '' : ' — tap ♥ if it lands'}.`;
+  box.innerHTML = `
+    <div class="np-card np-lyr" data-npl="${t.i}" hidden><div class="np-h"><span>Lyrics preview</span><button class="np-pill" data-fplyr>Show lyrics</button></div><div class="npl-win"><div class="npl-lines"></div></div></div>
+    ${ar ? `<a class="np-card np-artist" href="#/artist/${encodeURIComponent(ar.key)}" data-closefull>
+      <div class="npa-img${photo ? '' : ' none'}" ${photo ? `style="background-image:url(art/${photo}.jpg)"` : ''}><span>About the artist</span></div>
+      <div class="npa-body"><div class="npa-row"><div><div class="npa-name">${esc(ar.name)}</div><div class="npa-sub">${info.fans ? `${fmtFans(info.fans)} fans on Deezer · ` : ''}${ar.tracks.length} song${ar.tracks.length === 1 ? '' : 's'} in your library</div></div><span class="np-pill ghost">View artist</span></div>
+      ${info.bio ? `<p>${esc(info.bio)}</p>` : ''}</div></a>` : ''}
+    <div class="np-card np-queue"><div class="np-h"><span>Next in queue</span><button class="np-link" data-npq>Open queue</button></div><div class="npq-body">${npNext()}</div></div>
+    <div class="np-card np-you"><div class="np-h"><span>You &amp; this song</span>${icon('sparkle', 18)}</div>
+      <div class="npy-story">${story}${last && plays > 1 ? ` Last played ${d(last)}.` : ''}</div>
+      <div class="npy-grid">
+        <div><span>Album</span><a href="#/album/${t.al}" data-closefull>${esc(al?.name || '—')}</a></div>
+        ${t.y || al?.year ? `<div><span>Year</span>${esc(String(t.y || al?.year))}</div>` : ''}
+        ${t.g ? `<div><span>Genre</span>${esc(t.g)}</div>` : ''}
+        <div><span>Sound</span>${t.br ? `Original MP3 · ${t.br} kbps` : 'Original MP3'}</div>
+      </div>
+      <div class="npy-src">${icon(S.status.mode === 'ssd' ? 'drive' : S.status.mode === 'cloud' ? 'cloud' : 'downloaded', 14)} ${src}</div></div>`;
+  getLyrics(t).then((res) => {
+    const c = $(`#fullplayer .np-lyr[data-npl="${t.i}"]`); if (!c) return;
+    const lines = res.synced ? parseLrc(res.synced).filter((l) => l.text) : res.plain ? res.plain.split('\n').filter(Boolean).slice(0, 8).map((text) => ({ t: -1, text })) : null;
+    if (!lines?.length) return;
+    $('.npl-lines', c).innerHTML = lines.map((l) => `<p>${esc(l.text)}</p>`).join('');
+    c.dataset.synced = res.synced ? '1' : ''; c.hidden = false;
+    if (pv?.id === t.i) { pv.card = c; pv.cardIdx = -2; tickPreview(); }
+  });
+}
+// the synced line under the cover and the scrolling lyrics card
+let pv = null;
+function prevFor(t) {
+  const ll = $('#fullplayer .fp-lyrline'); if (ll) { ll.hidden = true; ll.innerHTML = ''; }
+  pv = { id: t.i, lines: null, idx: -2, card: null, cardIdx: -2 };
+  getLyrics(t).then((res) => {
+    if (pv?.id !== t.i || !res.synced) return;
+    pv.lines = parseLrc(res.synced).filter((l) => l.text);
+    tickPreview();
+  });
+}
+function tickPreview() {
+  if (!pv?.lines || !fpOpen) return;
+  const now = (P.time || 0) + 0.3;
+  let i = -1; for (let k = 0; k < pv.lines.length && pv.lines[k].t <= now; k++) i = k;
+  const ll = $('#fullplayer .fp-lyrline');
+  if (ll && i !== pv.idx) {
+    pv.idx = i;
+    const a = pv.lines[i], b = pv.lines[i + 1];
+    if (!a && !b) ll.hidden = true;
+    else { ll.hidden = false; ll.innerHTML = `<span class="cur">${a ? esc(a.text) : '♪'}</span>${b ? `<span class="nx">${esc(b.text)}</span>` : ''}`; ll.classList.remove('roll'); void ll.offsetWidth; ll.classList.add('roll'); }
+  }
+  const c = pv.card;
+  if (c?.isConnected && c.dataset.synced && i !== pv.cardIdx) {
+    pv.cardIdx = i;
+    const ps = $('.npl-lines', c).children;
+    for (let k = 0; k < ps.length; k++) ps[k].className = k < i ? 'sung' : k === i ? 'on' : '';
+    const target = ps[Math.max(0, i - 1)];
+    if (target) $('.npl-lines', c).style.transform = `translateY(${-(i > 0 ? target.offsetTop : 0)}px)`;
+  }
+}
 
 function fpInfo(t) {
   const al = t.album;
@@ -625,9 +718,11 @@ document.addEventListener('click', async (e) => {
   if ((x = a('[data-closefull]'))) { closeFull(); if (x.dataset.go) return go(x.dataset.go); if (x.tagName !== 'A') return; }
   if ((x = a('[data-fptab]'))) return setFpTab(x.dataset.fptab);
   if (a('[data-fplyr]')) return setFpTab(fpTab === 'lyrics' ? 'next' : 'lyrics');
-  if (a('[data-fpqueue]')) { setFpTab('next'); if (document.body.classList.contains('phone')) setTimeout(() => $('#fullplayer .fp-right')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); return; }
+  if (a('[data-fpqueue]')) { if (isPhone()) { if (fpTab === 'lyrics') setFpTab('next'); setTimeout(() => { const c = $('#fullplayer .np-queue'); if (c && !c.classList.contains('open')) $('[data-npq]', c)?.click(); c?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80); return; } setFpTab('next'); return; }
   if ((x = a('[data-handoff]'))) { const s = handoffSess; hideHandoff(true); if (s) { resumeFrom(s); toast('Picked up where you left off'); } return; }
   if (a('[data-handoff-x]')) return hideHandoff(true);
+  if ((x = a('[data-npjump]'))) { const up = getUpcoming(10); const it = up.find((u) => u.id === x.dataset.npjump); if (it) jumpTo(it); return; }
+  if (a('[data-npq]')) { const c = $('#fullplayer .np-queue'); if (c) { c.classList.toggle('open'); const b = $('.npq-body', c); if (b) b.innerHTML = c.classList.contains('open') ? queueBody() : npNext(); $('[data-npq]', c).textContent = c.classList.contains('open') ? 'Show less' : 'Open queue'; } return; }
   if ((x = a('.lyrics[data-synced] p[data-t]'))) { lyrUserScroll = 0; seek(+x.dataset.t); if (!P.playing) toggle(); return; }
   if ((x = a('[data-fpmenu]'))) { const r = x.getBoundingClientRect(); return trackMenu([P.current], r.left - 180, r.top - 300); }
   if ((x = a('[data-qx]'))) { e.stopPropagation(); return removeUpcoming(window.__q[+x.dataset.qx]); }
