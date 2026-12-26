@@ -126,9 +126,12 @@ function load(id, { autoplay = true, at = 0 } = {}) {
 export function play() {
   if (!P.current) { if (P.seq.length) return load(P.seq[Math.max(0, P.pos)]); return; }
   P.loading = true; emit('state');
-  cur().play().then(() => { P.playing = true; P.loading = false; emit('state'); }).catch((e) => {
+  const d = cur();
+  d.play().then(() => { if (d !== cur()) return; P.playing = !d.paused; P.loading = false; emit('state'); }).catch((e) => {
+    if (d !== cur()) return;
     P.loading = false;
-    if (e.name !== 'AbortError') { P.playing = false; emit('state'); }
+    P.playing = !d.paused;   // whatever the speaker is really doing
+    emit('state');
   });
 }
 export function pause() { endFade(); cur().pause(); P.playing = false; emit('state'); saveSession(); }
@@ -268,6 +271,8 @@ function wire(d) {
     if (P.loopB != null && d.currentTime >= P.loopB) { d.currentTime = P.loopA || 0; lastTick = d.currentTime; }
     const tr = S.byId.get(P.current);
     if (tr?.du > 600 && Math.abs(d.currentTime - (S.state.positions?.[P.current] || 0)) > 10) savePosition(P.current, d.currentTime > tr.du - 30 ? null : d.currentTime);
+    // sound is coming out: make sure the buttons say so (covers any missed or out-of-order signal)
+    if (!d.paused && (!P.playing || P.loading) && d.currentTime > 0) { P.playing = true; P.loading = false; emit('state'); }
     P.time = d.currentTime;
     if (isFinite(d.duration) && d.duration > 0) P.duration = d.duration;
     emit('time');
@@ -281,6 +286,7 @@ function wire(d) {
   d.addEventListener('ended', () => { if (d === cur() && !(fading && fadeFrom)) { if (fading) { fading = false; applyVolume(); } next(true); } });
   d.addEventListener('waiting', () => { if (d === cur()) { P.loading = true; emit('state'); } });
   d.addEventListener('playing', () => { if (d === cur()) { failStreak = 0; P.loading = false; P.playing = true; emit('state'); } });
+  d.addEventListener('play', () => { if (d === cur() && !P.playing) { P.playing = true; emit('state'); } });
   d.addEventListener('pause', () => { if (d === cur() && !(fading && fadeFrom) && !d.ended) { P.playing = false; emit('state'); } });
   d.addEventListener('error', () => {
     if (d !== cur()) { if (preloadedId && !fading) { preloadedId = null; d.removeAttribute('src'); } return; }

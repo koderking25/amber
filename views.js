@@ -124,7 +124,10 @@ export function searchView(q) {
       artist: () => ({ art: `<div class="art round">${artistArt(x)}</div>`, t: x.name, tag: 'Artist', s: '', go: '/artist/' + encodeURIComponent(x.key), key: 'artist:' + x.key }),
       album: () => ({ art: `<div class="art">${albumArt(x)}</div>`, t: x.name, tag: 'Album', s: x.artist, go: '/album/' + x.id, key: 'album:' + x.id }),
       song: () => ({ art: `<div class="art">${albumArt(x.album)}</div>`, t: x.t, tag: 'Song', s: x.a, go: '/album/' + x.al, key: 'track:' + x.i }),
-      playlist: () => ({ art: `<div class="art">${collageArt(x.tracks, x.id)}</div>`, t: x.name, tag: 'Playlist', s: `${x.tracks.length} songs`, go: '/playlist/' + x.id, key: 'playlist:' + x.id }),
+      // your own playlists live at /playlist/…, Amber's (This Is, mixes, Greatest Hits…) at /mix/…
+      playlist: () => x.kind
+        ? ({ art: `<div class="art">${mixArt(x)}</div>`, t: x.name, tag: x.kind === 'Mix' || x.kind === 'Decade' ? 'Mix' : 'Playlist', s: 'Amber', go: '/mix/' + x.id, key: 'mix:' + x.id })
+        : ({ art: `<div class="art">${collageArt(x.tracks, x.id)}</div>`, t: x.name, tag: 'Playlist', s: `${x.tracks.length} songs`, go: '/playlist/' + x.id, key: 'playlist:' + x.id }),
     }[top.kind]();
     topHtml = `<div><h2 class="h2" style="margin-bottom:14px">Top result</h2><div class="top-result" data-go="${conf.go}">${conf.art}<div class="t">${esc(conf.t)}</div><div class="s">${conf.s ? `<span>${esc(conf.s)}</span>` : ''}<span class="tag">${conf.tag}</span></div>${fab(conf.key, 22)}</div></div>`;
   }
