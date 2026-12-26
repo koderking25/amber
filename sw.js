@@ -2,7 +2,7 @@
 //  • app files: served from cache, refreshed in the background (the app opens with no signal)
 //  • audio/ID?o=path: a downloaded copy if there is one, otherwise streamed from OneDrive (range by range, so seeking is instant)
 //  • art/ID.jpg: album covers from "Amber App Data/art", cached for good
-const VERSION = '20261226121210';
+const VERSION = '20261226122052';
 const SHELL = `amber-shell-${VERSION}`;
 const FOLDER = 'Amber App Data';
 const BASE = new URL('./', self.registration.scope).href;
@@ -24,7 +24,7 @@ let askN = 0; const waiting = new Map();
 self.addEventListener('message', (e) => {
   const d = e.data || {};
   if (d.type === 'token' && waiting.has(d.id)) { waiting.get(d.id)(d.token); waiting.delete(d.id); }
-  if (d.type === 'resolve') for (const it of d.items || []) downloadUrl(it.op).catch(() => {});
+  if (d.type === 'resolve') (d.items || []).forEach((it, i) => { downloadUrl(it.op).then((item) => { if (i < 2 && item?.url) warmHead(it.id, item); }).catch(() => {}); });
 });
 async function token() {
   const t = await kvGet('token');
@@ -71,10 +71,32 @@ async function sliced(resp, req) {
   return new Response(blob.slice(a, b + 1), { status: 206, headers: { 'Content-Type': type, 'Content-Length': String(b - a + 1), 'Content-Range': `bytes ${a}-${b}/${blob.size}`, 'Accept-Ranges': 'bytes' } });
 }
 
+// the opening of upcoming songs, so pressing next starts playing straight away
+const HEAD = 640 * 1024;
+async function warmHead(id, item) {
+  const c = await caches.open('amber-head'), key = BASE + 'head/' + id;
+  if (await c.match(key)) return;
+  const r = await fetch(item.url, { headers: { Range: `bytes=0-${HEAD - 1}` } });
+  if (!r.ok) return;
+  const blob = await r.blob();
+  if (r.status !== 206 && blob.size > HEAD * 2) return;            // server ignored the range: don't keep a whole file here
+  await c.put(key, new Response(blob, { headers: { 'X-Size': String(item.size || 0) } }));
+  const keys = await c.keys(); for (const k of keys.slice(0, Math.max(0, keys.length - 8))) await c.delete(k);
+}
+async function fromHead(id, range) {
+  const m = /bytes=(\d+)-(\d*)/.exec(range || ''); if (!m) return null;
+  const hit = await (await caches.open('amber-head')).match(BASE + 'head/' + id); if (!hit) return null;
+  const size = Number(hit.headers.get('X-Size')) || 0, blob = await hit.blob();
+  const a = Number(m[1]); if (!size || a >= blob.size) return null;
+  const b = Math.min(m[2] === '' ? blob.size - 1 : Number(m[2]), blob.size - 1, size - 1);
+  return new Response(blob.slice(a, b + 1), { status: 206, headers: { 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${a}-${b}/${size}`, 'Content-Length': String(b - a + 1) } });
+}
 async function audio(req, url) {
   const id = url.pathname.split('/').pop();
   const hit = await (await caches.open('amber-audio')).match(BASE + 'audio/' + id);
   if (hit) return sliced(hit, req);
+  const head = await fromHead(id, req.headers.get('range')).catch(() => null);
+  if (head) return head;
   const op = (url.searchParams.get('o') || '').replace(/\?r=\d+$/, '');
   if (!op) return new Response('not on OneDrive', { status: 404 });
   const range = req.headers.get('range');

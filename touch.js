@@ -189,40 +189,45 @@ function decide() {
   return dir;
 }
 new MutationObserver(() => {
-  const dir = decide(); hdr(); if (!dir) return;
+  const dir = decide(); hdr(true); if (!dir) return;
   const el = wrap();
-  el.style.transition = 'none'; el.style.boxShadow = '';
+  el.style.transition = 'none'; el.style.boxShadow = ''; el.style.willChange = 'transform, opacity';
   el.style.transform = dir === 'push' ? 'translateX(28%)' : dir === 'back' ? 'translateX(-18%)' : dir === 'back-swiped' ? 'translateX(-8%)' : 'translateY(6px)';
   el.style.opacity = dir === 'tab' ? '0' : '.4';
   requestAnimationFrame(() => requestAnimationFrame(() => {
     el.style.transition = 'transform .34s cubic-bezier(.2,.8,.2,1), opacity .26s ease-out';
     el.style.transform = ''; el.style.opacity = '';
+    setTimeout(() => { el.style.willChange = ''; }, 380);
   }));
 }).observe($('#view'), { childList: true });
 
 // ------------------------------------------------------------------ header: solid with the page title once you scroll past the top
 const bar = $('#topbar');
 const title = document.createElement('div'); title.className = 'phone-title'; bar.insertBefore(title, $('.top-right', bar));
-function hdr() {
-  const el = wrap(); const y = el.scrollTop;
+let metr = null, hdrQ = false; const last = {};
+const setIf = (k, v, fn) => { if (last[k] !== v) { last[k] = v; fn(v); } };
+function measure() {
+  const el = wrap(), y = el.scrollTop;
   const big = $('#view .hero-title, #view .h1, #view .page-title');
-  const head = bar.getBoundingClientRect().height;
-  const B = big ? big.getBoundingClientRect().bottom + y : 120;       // where the big title ends, in page terms
-  const clamp = (v) => Math.max(0, Math.min(1, v));
-  const p = clamp((y - (B - head - 60)) / 60);                         // header background fades in as the title nears it
-  document.body.style.setProperty('--hdro', p.toFixed(3));
-  document.body.classList.toggle('hdr-on', p > .6);
-  // the page's own colour (album pages set --hc) tints the header
+  metr = { head: bar.getBoundingClientRect().height, B: big ? big.getBoundingClientRect().bottom + y : 120, art: $('#view .hero .hero-art') };
   const hc = $('#view .hero') && getComputedStyle($('#view .hero')).getPropertyValue('--hc');
   bar.style.setProperty('--hc', hc || '#2a2a2a');
-  title.style.opacity = clamp((y - (B - head)) / 24).toFixed(3);       // small title appears once the big one has gone under
   title.textContent = big?.textContent?.trim() || '';
-  // the cover on album/playlist pages shrinks and fades as it scrolls away (like Spotify)
-  const art = $('#view .hero .hero-art');
-  if (art) { const k = Math.max(0, Math.min(1, y / 260)); art.style.transform = `scale(${1 - k * 0.25}) translateY(${k * 30}px)`; art.style.opacity = String(1 - k * 0.9); }
+  for (const k in last) delete last[k];
 }
-wrap().addEventListener('scroll', hdr, { passive: true });
-hdr();
+// scroll work is batched into one update per screen refresh and only touches what changed
+function hdr(remeasure = false) {
+  if (remeasure || !metr) measure();
+  const y = wrap().scrollTop, { head, B, art } = metr;
+  const clamp = (v) => Math.max(0, Math.min(1, v));
+  const p = clamp((y - (B - head - 60)) / 60);
+  setIf('p', p.toFixed(2), (v) => { document.body.style.setProperty('--hdro', v); document.body.classList.toggle('hdr-on', +v > .6); });
+  setIf('t', clamp((y - (B - head)) / 24).toFixed(2), (v) => { title.style.opacity = v; });
+  if (art) { const k = Math.min(1, Math.max(0, y / 260)); setIf('a', k.toFixed(3), () => { art.style.transform = `translate3d(0, ${k * 30}px, 0) scale(${1 - k * 0.25})`; art.style.opacity = String(1 - k * 0.9); }); }
+}
+wrap().addEventListener('scroll', () => { if (hdrQ) return; hdrQ = true; requestAnimationFrame(() => { hdrQ = false; hdr(); }); }, { passive: true });
+addEventListener('resize', () => hdr(true));
+hdr(true);
 
 // ------------------------------------------------------------------ colour from the cover (mini player, Now Playing), like Spotify
 import { onPlayer } from './player.js';
@@ -294,3 +299,41 @@ new MutationObserver((muts) => {
   }
 }).observe(document.body, { childList: true });
 new MutationObserver(() => rewrite($('#toasts'))).observe($('#toasts'), { childList: true, subtree: true });
+
+
+// ------------------------------------------------------------------ Now Playing: swipe the cover to change song
+{
+  let s = null;
+  document.addEventListener('touchstart', (e) => {
+    const art = e.target.closest('#fullplayer #fp-art'); if (!art) return;
+    s = { x: e.touches[0].clientX, y: e.touches[0].clientY, art, dx: 0, on: false, t0: Date.now() };
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!s) return;
+    const dx = e.touches[0].clientX - s.x, dy = e.touches[0].clientY - s.y;
+    if (!s.on && Math.abs(dx) > SLOP && Math.abs(dx) > Math.abs(dy) * 1.3) s.on = true;
+    if (!s.on) { if (Math.abs(dy) > SLOP) s = null; return; }
+    e.cancelable && e.preventDefault();
+    s.dx = dx; s.art.style.transition = 'none';
+    s.art.style.transform = `translate3d(${dx}px, 0, 0) rotate(${dx / 60}deg)`; s.art.style.opacity = String(1 - Math.min(.5, Math.abs(dx) / 600));
+  }, { passive: false });
+  document.addEventListener('touchend', () => {
+    if (!s) return; const { art, dx, on, t0 } = s; s = null; if (!on) return;
+    suppressClick = Date.now() + 350;
+    const fast = Math.abs(dx) > 40 && Math.abs(dx) / (Date.now() - t0) > 0.5;
+    if (Math.abs(dx) > 90 || fast) {
+      window.__skipDir = dx < 0 ? 1 : -1;
+      art.style.transition = 'transform .18s ease-in, opacity .18s'; art.style.transform = `translate3d(${dx < 0 ? -innerWidth : innerWidth}px, 0, 0)`; art.style.opacity = '0';
+      setTimeout(() => (window.__skipDir > 0 ? next() : prev()), 120);
+    } else { art.style.transition = 'transform .3s cubic-bezier(.2,.9,.3,1.2), opacity .3s'; art.style.transform = ''; art.style.opacity = ''; }
+  }, { passive: true });
+}
+{
+  let lastId = null;
+  onPlayer((w) => {
+    if (w !== 'track' || P.current === lastId) return;
+    const first = lastId == null; lastId = P.current; if (first) return;
+    const np = $('#player .np .meta'); if (!np) return;
+    np.classList.remove('np-in'); void np.offsetWidth; np.classList.add('np-in');
+  });
+}

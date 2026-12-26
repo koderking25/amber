@@ -599,3 +599,12 @@ input[type=range].slider::-webkit-slider-thumb { -webkit-appearance: none; width
 .gprog.stalled .gprog-bar i { background: var(--text-3); }
 .gprog.stalled .gprog-bar i::after { display: none; }
 #genre-status { display: grid; gap: 4px; }
+
+/* ---- smoothness pass ---- */
+.fp-bg .blob { display: none; }
+.fp-glow { position: absolute; inset: -20%; width: 140%; height: 140%; opacity: .85; animation: fade .5s ease, glowDrift 48s ease-in-out infinite; will-change: transform; }
+@keyframes glowDrift { 0%, 100% { transform: scale(1) rotate(0); } 50% { transform: scale(1.18) rotate(8deg); } }
+@keyframes artIn { from { transform: translate3d(var(--from, 0), 0, 0) scale(.94); opacity: 0; } to { transform: none; opacity: 1; } }
+#fullplayer .fp-art.art-in { animation: artIn .34s cubic-bezier(.2,.8,.2,1); }
+.eq i { height: 100% !important; transform-origin: 50% 100%; animation-name: eqS !important; }
+@keyframes eqS { 0%, 100% { transform: scaleY(.2); } 50% { transform: scaleY(1); } }

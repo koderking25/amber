@@ -263,7 +263,7 @@ function closeFull() {
 function renderFull() {
   if (!fpOpen) return;
   const t = S.byId.get(P.current); if (!t) return closeFull();
-  fpShown = P.current;
+  const prevShown = fpShown; fpShown = P.current;
   const al = t.album;
   const bg = al?.art ? `url(art/${al.id}.jpg)` : `linear-gradient(135deg, hsl(${(al?.id || 'x').charCodeAt(0) * 7 % 360} 60% 40%), #111)`;
   const vol = P.muted ? 0 : P.volume;
@@ -297,6 +297,22 @@ function renderFull() {
     </div>`;
   const inner = $('#fullplayer .fp-inner'), list = $('#fullplayer .fp-list');
   if (inner) inner.scrollTop = keep.inner; if (list) list.scrollTop = keep.list;
+  // a new song: the cover slides in from the side you skipped towards
+  if (prevShown && prevShown !== P.current) { const art = $('#fp-art'); art?.style.setProperty('--from', (window.__skipDir || 1) > 0 ? '40%' : '-40%'); art?.classList.add('art-in'); }
+  window.__skipDir = 0;
+  paintGlow(al);
+}
+// soft colour background behind Now Playing: the cover drawn at 12×12 pixels and stretched, which looks
+// like a heavy blur but costs nothing to draw (a live blur filter made the screen stutter)
+function paintGlow(al) {
+  const bg = $('#fullplayer .fp-bg'); if (!bg || !al?.art) return;
+  const img = new Image(); img.src = `art/${al.id}_s.jpg`;
+  img.decode().then(() => {
+    if (!bg.isConnected) return;
+    const c = document.createElement('canvas'); c.width = c.height = 12;
+    const g = c.getContext('2d'); g.filter = 'saturate(1.6)'; g.drawImage(img, 0, 0, 12, 12);
+    c.className = 'fp-glow'; bg.replaceChildren(c);
+  }).catch(() => {});
 }
 // small updates without redrawing the whole big player
 function syncFullButtons() {
@@ -439,7 +455,7 @@ document.addEventListener('click', async (e) => {
         mk('End of this album', () => { setSleep('album'); toast('Stopping at the end of this album'); }),
       ]);
     }
-    if (act === 'toggle') toggle(); else if (act === 'next') next(); else if (act === 'prev') prev();
+    if (act === 'toggle') toggle(); else if (act === 'next') { window.__skipDir = 1; next(); } else if (act === 'prev') { window.__skipDir = -1; prev(); }
     else if (act === 'shuffle') { toggleShuffle(); } else if (act === 'repeat') cycleRepeat(); else if (act === 'mute') toggleMute();
     else if (act === 'queue') { queueOpen = !queueOpen; renderQueue(); renderPlayer(); }
     return;

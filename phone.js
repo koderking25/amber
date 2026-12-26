@@ -336,7 +336,18 @@ async function checkUpdates(announce = false) {
   document.body.classList.add('phone');
   if (!('serviceWorker' in navigator)) return setupScreen('This browser can’t run Amber. On iPhone, open it in Safari and use Share → Add to Home Screen.');
   {
-    try { await navigator.serviceWorker.register('sw.js', { scope: './' }); }
+    // Updates: iPhone home-screen apps usually resume instead of relaunching, so look for a new
+    // version whenever Amber comes back to the front, and switch to it as soon as that won't cut the music.
+    const hadWorker = !!navigator.serviceWorker.controller, t0 = Date.now();
+    let updatePending = false;
+    const applyUpdate = async () => { const pl = await import('./player.js').catch(() => null); if (!pl?.P?.playing) location.reload(); };
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hadWorker) return; updatePending = true; if (Date.now() - t0 < 5000) location.reload(); else applyUpdate(); });
+    document.addEventListener('visibilitychange', async () => {
+      if (document.visibilityState !== 'visible') return;
+      if (updatePending) return applyUpdate();
+      (await navigator.serviceWorker.getRegistration())?.update().catch(() => {});
+    });
+    try { const reg = await navigator.serviceWorker.register('sw.js', { scope: './', updateViaCache: 'none' }); if (hadWorker) reg.update().catch(() => {}); }
     catch (e) { return setupScreen(`Amber couldn’t start its player (${e.message}). Try reopening it from your home screen.`); }
     if (!navigator.serviceWorker.controller) await new Promise((ok) => { navigator.serviceWorker.addEventListener('controllerchange', ok, { once: true }); setTimeout(ok, 3000); });
     navigator.serviceWorker.addEventListener('message', async (e) => {
