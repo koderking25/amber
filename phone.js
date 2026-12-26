@@ -334,6 +334,18 @@ async function checkUpdates(announce = false) {
 // ------------------------------------------------------------------ start
 (async () => {
   document.body.classList.add('phone');
+  // iPhone home-screen apps lay the page out one status-bar-height short of the real screen, which
+  // leaves a strip under the tab bar. Measure the actual screen and fill all of it.
+  const fitScreen = () => {
+    const portrait = innerHeight >= innerWidth;
+    const sc = window.screen;   // (this file has its own function called screen)
+    const full = portrait ? Math.max(sc.height, sc.width) : Math.min(sc.height, sc.width);
+    const gap = full - innerHeight;
+    const fix = navigator.standalone && gap > 0 && gap < 90;
+    document.documentElement.style.setProperty('--app-h', fix ? full + 'px' : '100%');
+    document.documentElement.style.setProperty('--app-gap', fix ? gap + 'px' : '0px');
+  };
+  fitScreen(); addEventListener('resize', fitScreen); addEventListener('orientationchange', () => setTimeout(fitScreen, 300));
   if (!('serviceWorker' in navigator)) return setupScreen('This browser can’t run Amber. On iPhone, open it in Safari and use Share → Add to Home Screen.');
   {
     // Updates: iPhone home-screen apps usually resume instead of relaunching, so look for a new
