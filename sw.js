@@ -2,7 +2,7 @@
 //  • app files: served from cache, refreshed in the background (the app opens with no signal)
 //  • audio/ID?o=path: a downloaded copy if there is one, otherwise streamed from OneDrive (range by range, so seeking is instant)
 //  • art/ID.jpg: album covers from "Amber App Data/art", cached for good
-const VERSION = '20261225221452';
+const VERSION = '20261225230556';
 const SHELL = `amber-shell-${VERSION}`;
 const FOLDER = 'Amber App Data';
 const BASE = new URL('./', self.registration.scope).href;
