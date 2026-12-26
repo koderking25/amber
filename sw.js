@@ -2,7 +2,7 @@
 //  • app files: served from cache, refreshed in the background (the app opens with no signal)
 //  • audio/ID?o=path: a downloaded copy if there is one, otherwise streamed from OneDrive (range by range, so seeking is instant)
 //  • art/ID.jpg: album covers from "Amber App Data/art", cached for good
-const VERSION = '20261225230556';
+const VERSION = '20261225231203';
 const SHELL = `amber-shell-${VERSION}`;
 const FOLDER = 'Amber App Data';
 const BASE = new URL('./', self.registration.scope).href;
@@ -36,22 +36,26 @@ async function token() {
   }
   return t?.access || null;
 }
-async function graphMeta(path) {
+// returns { url, size } — the size matters: OneDrive doesn't let web apps read Content-Range,
+// so the worker writes that header itself (iPhone refuses audio without it)
+async function graphItem(path) {
   const mock = await kvGet('mock');
-  if (mock) return `${mock}/api/phone/dev/file?p=${encodeURIComponent(path)}`;
+  if (mock) { const u = `${mock}/api/phone/dev/file?p=${encodeURIComponent(path)}`; const h = await fetch(u, { method: 'HEAD' }); return h.ok ? { url: u, size: Number(h.headers.get('Content-Length')) || 0 } : null; }
   const tk = await token(); if (!tk) throw new Error('no token');
-  const r = await fetch(`https://graph.microsoft.com/v1.0/me/drive/root:/${enc(path)}?select=@microsoft.graph.downloadUrl`, { headers: { Authorization: 'Bearer ' + tk } });
+  const r = await fetch(`https://graph.microsoft.com/v1.0/me/drive/root:/${enc(path)}?select=size,@microsoft.graph.downloadUrl`, { headers: { Authorization: 'Bearer ' + tk } });
   if (r.status === 404) return null;
   if (!r.ok) throw new Error('graph ' + r.status);
-  return (await r.json())['@microsoft.graph.downloadUrl'];
+  const j = await r.json(); return { url: j['@microsoft.graph.downloadUrl'], size: j.size || 0 };
 }
+const graphMeta = async (path) => (await graphItem(path))?.url || null;
 // pre-signed download links last about an hour; keep them 40 minutes
 const urls = new Map();
 async function downloadUrl(op, force = false) {
   const hit = urls.get(op);
-  if (!force && hit && hit.exp > Date.now()) return hit.url;
-  const p = graphMeta(op).then((url) => { if (url) urls.set(op, { url, exp: Date.now() + 40 * 60e3 }); else urls.delete(op); return url; });
-  urls.set(op, { url: null, exp: 0, p });
+  if (!force && hit && hit.exp > Date.now()) return hit.item;
+  if (!force && hit?.p) return hit.p;
+  const p = graphItem(op).then((item) => { if (item?.url) urls.set(op, { item, exp: Date.now() + 40 * 60e3 }); else urls.delete(op); return item; }).catch((e) => { urls.delete(op); throw e; });
+  urls.set(op, { exp: 0, p });
   return p;
 }
 
@@ -75,14 +79,25 @@ async function audio(req, url) {
   if (!op) return new Response('not on OneDrive', { status: 404 });
   const range = req.headers.get('range');
   for (let attempt = 0; attempt < 2; attempt++) {
-    const dl = await downloadUrl(op, attempt > 0);
-    if (!dl) return new Response('not found', { status: 404 });
-    const r = await fetch(dl, { headers: range ? { Range: range } : {} });
+    let item;
+    try { item = await downloadUrl(op, attempt > 0); } catch { if (attempt) return new Response('stream failed', { status: 502 }); continue; }
+    if (!item?.url) return new Response('not found', { status: 404 });
+    const size = item.size;
+    // work out the byte range ourselves (OneDrive hides Content-Range from web apps)
+    let a = 0, b = size - 1;
+    const m = /bytes=(\d*)-(\d*)/.exec(range || '');
+    if (m) { if (m[1] === '') { a = Math.max(0, size - Number(m[2])); } else { a = Number(m[1]); if (m[2] !== '') b = Math.min(size - 1, Number(m[2])); } }
+    const r = await fetch(item.url, { headers: m ? { Range: `bytes=${a}-${b}` } : {} });
     if (r.ok) {
-      const h = new Headers();
-      for (const k of ['Content-Length', 'Content-Range', 'Accept-Ranges']) if (r.headers.get(k)) h.set(k, r.headers.get(k));
-      h.set('Content-Type', 'audio/mpeg'); if (!h.has('Accept-Ranges')) h.set('Accept-Ranges', 'bytes');
-      return new Response(r.body, { status: r.status, headers: h });
+      const h = new Headers({ 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes' });
+      if (r.status === 206 || m) {
+        const len = Number(r.headers.get('Content-Length')) || (b - a + 1);
+        const end = Math.min(size - 1, a + len - 1);
+        h.set('Content-Range', `bytes ${a}-${end}/${size}`); h.set('Content-Length', String(end - a + 1));
+        return new Response(r.body, { status: 206, headers: h });
+      }
+      h.set('Content-Length', String(size || r.headers.get('Content-Length') || ''));
+      return new Response(r.body, { status: 200, headers: h });
     }
     if (![401, 403, 404, 410].includes(r.status)) return new Response('stream failed', { status: 502 });
   }
