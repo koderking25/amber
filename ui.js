@@ -79,6 +79,13 @@ export function placeholder(name, seed, small = false) {
 }
 export function albumArt(al, small = false) {
   if (!al) return placeholder('♪', 'x', true);
+  // a folder of mixed downloads: its own picture is just whatever the first file had embedded (often a
+  // random YouTube thumbnail), so show four of its songs' real covers instead
+  if (al.kind === 'folder' && !al.ao && al.tracks?.length >= 4) {
+    const imgs = [];
+    for (const id of al.tracks) { const t = S.byId.get(id); if (t?.ta && !imgs.includes(t.img)) { imgs.push(t.img); if (imgs.length === 4) break; } }
+    if (imgs.length === 4) return `<div class="collage">${imgs.map((im) => `<img src="art/${im}_s.jpg" loading="lazy" decoding="async" alt="">`).join('')}</div>`;
+  }
   return al.art ? `<img src="art/${al.img || al.id}${small ? '_s' : ''}.jpg" loading="lazy" decoding="async" alt="">` : placeholder(al.name, al.id, small);
 }
 export const trackArt = (t, small = true) => (t?.ta ? `<img src="art/${t.img}${small ? '_s' : ''}.jpg" loading="lazy" decoding="async" alt="">` : albumArt(t?.album, small));
@@ -88,9 +95,14 @@ export function artistArt(ar, small = false) {
 }
 export function collageArt(ids, seed, small = false, label = '') {
   const albums = []; const seen = new Set();
-  for (const id of ids) { const al = S.byId.get(id)?.album; if (al && al.art && !seen.has(al.id)) { seen.add(al.id); albums.push(al); if (albums.length === 4) break; } }
-  if (albums.length >= 4) return `<div class="collage">${albums.map((a) => albumArt(a, true)).join('')}</div>`;
-  if (albums.length) return albumArt(albums[0], small);
+  for (const id of ids) {
+    const t = S.byId.get(id), al = t?.album;
+    if (t?.ta) { if (!seen.has(t.img)) { seen.add(t.img); albums.push({ song: t }); } }
+    else if (al && al.art && !(al.kind === 'folder' && !al.ao) && !seen.has(al.id)) { seen.add(al.id); albums.push(al); }
+    if (albums.length === 4) break;
+  }
+  if (albums.length >= 4) return `<div class="collage">${albums.map((a) => a.song ? trackArt(a.song, true) : albumArt(a, true)).join('')}</div>`;
+  if (albums.length) return albums[0].song ? trackArt(albums[0].song, small) : albumArt(albums[0], small);
   return `<div class="ph${small ? ' sm' : ''}" style="background:${phColors(seed)}">${icon('music', small ? 20 : 54)}</div>`;
 }
 export function mixArt(m) {
