@@ -530,11 +530,30 @@ export function radioPicks(seedIds, n = 30, exclude = []) {
     // artists Deezer lists as related to this one (real-world similarity, not just your own habits)
     for (const [b, w] of S.related?.get(a) || []) simTo.set(b, Math.max(simTo.get(b) || 0, 0.55 * w * share + (simTo.get(b) || 0) * 0.5));
   }
+  // artists whose Deezer "related" lists overlap the seed's: similar in the real world even with no direct link
+  for (const [a, cnt] of artists) {
+    const Ra = S.related?.get(a); if (!Ra || Ra.size < 3) continue;
+    const share = Math.min(1, (cnt / seeds.length) * 2);
+    for (const [b, Rb] of S.related) {
+      if (b === a || Rb.size < 3) continue;
+      let ov = 0; for (const k of Rb.keys()) if (Ra.has(k)) ov++;
+      if (ov < 2) continue;
+      const cos = ov / Math.sqrt(Ra.size * Rb.size);
+      simTo.set(b, Math.max(simTo.get(b) || 0, Math.min(0.9, cos * 1.6) * share));
+    }
+  }
+  // no genre on the seed (a YouTube download, say): borrow the genres of the artists it's linked to
+  if (!genres.size) {
+    const gw = new Map(); let tot = 0;
+    for (const t of S.tracks) { const w = simTo.get(t.ak); if (w > 0.15 && t.g) { gw.set(t.g, (gw.get(t.g) || 0) + w); tot += w; } }
+    for (const [g, w] of [...gw].sort((x, y) => y[1] - x[1]).slice(0, 3)) if (w / tot > 0.15) genres.set(g, (w / tot) * seeds.length);
+  }
   const seedFx = meanSound(seeds);
   // a genre that covers a big part of the library ("Rock/Pop") says little on its own
   const gShare = new Map(); for (const g of genres.keys()) gShare.set(g, S.tracks.filter((x) => x.g === g).length / Math.max(1, S.tracks.length));
   const titleKey = (x) => (x.t || '').toLowerCase().replace(/\s*[([].*$/, '').replace(/[^a-z0-9]+/g, '');
   const seedTitles = new Set(seeds.map(titleKey));
+  const seedInstr = seeds.some((t) => /\binstrumental\b/i.test(t.t));
   const recentCut = Date.now() - 3 * 864e5, lastPlayed = S.state.lastPlayed || {}, plays = S.state.plays || {};
   const scored = [];
   for (const t of S.tracks) {
@@ -547,7 +566,9 @@ export function radioPicks(seedIds, n = 30, exclude = []) {
     if (/bpm[_ ]?\d|_[a-g][♭#b]?_(major|minor)|\bstems?\b|\bbacking track\b|^track \d+$/i.test(t.t)) continue;   // practice files, not songs               // another copy of the song you started from
     const broad = sameGenre && (gShare.get(t.g) || 0) > 0.12;
     // only the (broad) genre in common: it has to actually sound like the song too
-    if (!sameArtist && sim < 0.08 && broad && (snd == null || snd < 0.3)) continue; // must share the artist, the genre or a strong link — a matching year alone isn't "similar"
+    if (!sameArtist && sim < 0.08 && broad && (snd == null || snd < 0.3)) continue;
+    if (!sameArtist && sim < 0.08 && snd != null && snd < 0.22) continue;   // same genre on paper, but sounds nothing like it
+    if (!seedInstr && /\b(instrumental|karaoke|backing|acapella|a cappella)\b/i.test(t.t)) continue; // must share the artist, the genre or a strong link — a matching year alone isn't "similar"
     let sc = 0;
     if (sameArtist) sc += 2.2;
     if (sameGenre) sc += (broad ? 0.9 : 2) * (genres.get(t.g) / seeds.length) + (broad ? 0.2 : 0.6);
@@ -559,7 +580,7 @@ export function radioPicks(seedIds, n = 30, exclude = []) {
     if (recentlySkipped(t.i)) sc -= 2.5;
     if ((lastPlayed[t.i] || 0) > recentCut) sc -= 0.8;        // keep it fresh
     if (!plays[t.i]) sc += 0.25;                              // and leave room for discovery
-    if (yr && t.y) { const dy = Math.abs(t.y - yr); sc += dy <= 3 ? 0.8 : dy <= 8 ? 0.4 : dy > 20 ? -0.4 : 0; }   // album years are fuzzy (best-ofs), so a lighter touch
+    if (yr && t.y) { const dy = Math.abs(t.y - yr); sc += dy <= 3 ? 0.8 : dy <= 8 ? 0.4 : dy > 20 ? -0.4 : 0; if (yr >= 2012) sc += dy <= 6 ? 0.7 : dy > 15 ? -0.9 : 0; } else if (yr >= 2015 && !t.y) sc -= 0.3;   // undated: usually an older CD   // album years are fuzzy (best-ofs), so a lighter touch
     if (albums.has(t.al)) sc -= 0.8;
     if (sc > 1.2 && isAvail(t.i)) scored.push([Math.pow(Math.random(), 1 / (sc * sc)), t]);   // squared: the best fits clearly win, with a little variety
   }
@@ -572,11 +593,18 @@ export function radioPicks(seedIds, n = 30, exclude = []) {
     if (out.length >= n) break;
   }
   // Untagged music (no genre, one-off artists): fill up with songs from the same era, then anything, so it never just stops
-  if (out.length < Math.min(10, n)) {
+  if (out.length < n) {
     const have = new Set(out);
     const pool = S.tracks.filter((t) => !skip.has(t.i) && !have.has(t.i) && !S.hidden.has(t.i) && colls.has(t.c) && t.du >= 45 && isAvail(t.i));
-    const near = yr ? pool.filter((t) => t.y && Math.abs(t.y - yr) <= 6) : [];
-    for (const t of [...shuffleArr(near), ...shuffleArr(pool)]) { if (out.length >= n) break; if (!have.has(t.i)) { have.add(t.i); out.push(t.i); } }
+    const fit = (t) => {
+      let v = seedFx && t.fx ? soundLike(seedFx, t.fx) * 3 : 0;
+      if (t.g && genres.has(t.g)) v += 1.5;
+      if (yr && t.y) v += Math.abs(t.y - yr) <= 6 ? 1 : Math.abs(t.y - yr) > 20 ? -0.6 : 0;
+      return v + songLove(t) * 0.6 + Math.random() * 0.4;
+    };
+    const ranked = pool.map((t) => [fit(t), t]).sort((a, b) => b[0] - a[0]);
+    const cap = new Map(); for (const i of out) { const ak = S.byId.get(i).ak; cap.set(ak, (cap.get(ak) || 0) + 1); }
+    for (const [, t] of ranked) { if (out.length >= n) break; if ((cap.get(t.ak) || 0) >= 2) continue; cap.set(t.ak, (cap.get(t.ak) || 0) + 1); have.add(t.i); out.push(t.i); }
   }
   // spread artists apart
   for (let i = 1; i < out.length; i++) if (S.byId.get(out[i]).ak === S.byId.get(out[i - 1]).ak) { const j = out.findIndex((x, k) => k > i && S.byId.get(x).ak !== S.byId.get(out[i - 1]).ak); if (j > 0) [out[i], out[j]] = [out[j], out[i]]; }
