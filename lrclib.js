@@ -16,3 +16,16 @@ export async function lookupLyrics({ a, t, d }) {
   if (!x) return { none: true };
   return { synced: x.syncedLyrics || '', plain: x.plainLyrics || '', instrumental: !!x.instrumental };
 }
+
+// all the timed versions people have submitted (close to the song's length), best guesses first
+export async function lyricCandidates({ a, t, d }) {
+  const artist = primary(a), track = clean(t);
+  if (!artist || !track) return [];
+  const q = new URLSearchParams({ artist_name: artist, track_name: track }); if (d) q.set('duration', String(Math.round(d)));
+  const out = [], seen = new Set();
+  const add = (x) => { if (!x || seen.has(x.id)) return; seen.add(x.id); out.push(x); };
+  add(await get('https://lrclib.net/api/get?' + q).catch(() => null));
+  const list = (await get('https://lrclib.net/api/search?' + new URLSearchParams({ track_name: track, artist_name: artist })).catch(() => null)) || [];
+  for (const x of list) if (!d || Math.abs((x.duration || 0) - d) <= 8) add(x);
+  return out;
+}

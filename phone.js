@@ -263,7 +263,17 @@ async function handleApi(url, init) {
     const u = new URL(url, location.href), id = p.split('/').pop(), key = BASE + 'lyrics/' + id;
     const c = await caches.open('amber-lyrics');
     const hit = await c.match(key);
-    if (hit) { const j = await hit.json(); if (!j.none || Date.now() - j.at < 14 * 864e5) return J(j); }
+    let old = null;
+    if (hit) { old = await hit.json(); if (old.aligned || (old.plain && !old.synced) || (old.none && Date.now() - old.at < 14 * 864e5) || Date.now() - (old.checked || old.at) < 6 * 3600e3) return J(old); }
+    // the Mac lines lyrics up with your own recording and shares them in OneDrive — use those when there
+    try {
+      const m = await meta('lyrics/' + id + '.json');
+      if (m) {
+        const j = await (await fetch(m.url, { signal: AbortSignal.timeout(10000) })).json();
+        if (j && (j.synced || j.plain || j.none || j.instrumental)) { await c.put(key, new Response(JSON.stringify(j))); return J(j); }
+      }
+    } catch {}
+    if (old) { old.checked = Date.now(); await c.put(key, new Response(JSON.stringify(old))); return J(old); }
     try {
       const r = { ...(await lookupLyrics({ a: u.searchParams.get('a'), t: u.searchParams.get('t'), d: +u.searchParams.get('d') || 0 })), at: Date.now() };
       await c.put(key, new Response(JSON.stringify(r)));

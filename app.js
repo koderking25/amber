@@ -402,17 +402,21 @@ async function fillLyrics(t) {
   const el = $(`#fullplayer .lyrics[data-lyr="${t.i}"]`); if (!el) return;
   let lines = r.synced ? parseLrc(r.synced) : null;
   if (lines?.length) {
+    // lyrics lined up with your recording also say when each line's singing ends: fill at that pace
+    if (Array.isArray(r.ends) && r.ends.length === lines.length) lines.forEach((l, i) => { l.e = r.ends[i]; });
     // an instrumental intro gets the breathing dots too
     if (lines[0].t > 5) lines.unshift({ t: 0.4, text: '' });
     const du = t.du || P.duration || 0;
     lyr = lines.map((l, i) => {
       const nx = lines[i + 1]?.t ?? Math.max(l.t + 4, du || l.t + 4);
       const span = Math.max(0.6, nx - l.t);
-      return { t: l.t, end: nx, fill: l.text ? Math.min(span * 0.9, 1.4 + l.text.length * 0.11) : span, gap: !l.text };
+      const guess = Math.min(span * 0.9, 1.4 + l.text.length * 0.11);
+      const fill = !l.text ? span : l.e > l.t ? Math.max(0.5, Math.min(span, l.e - l.t)) : guess;
+      return { t: l.t, end: nx, fill, gap: !l.text };
     });
     lyrIdx = -1;
     el.dataset.synced = '1';
-    el.innerHTML = lines.map((l, i) => `<p data-t="${l.t}" data-i="${i}"${l.text ? '' : ' class="gap"'}>${l.text ? `<span>${esc(l.text)}</span>` : gapHtml}</p>`).join('') + '<div class="lyr-src">Lyrics from LRCLIB</div>';
+    el.innerHTML = lines.map((l, i) => `<p data-t="${l.t}" data-i="${i}"${l.text ? '' : ' class="gap"'}>${l.text ? `<span>${esc(l.text)}</span>` : gapHtml}</p>`).join('') + `<div class="lyr-src">Lyrics from LRCLIB${r.matched ? ' · timed to your recording' : ''}</div>`;
     syncLyrics(true); lyrLoop();
   } else if (r.plain) el.innerHTML = `<div class="lyr-plain">${r.plain.split(/\n/).map((x) => `<p>${esc(x) || '&nbsp;'}</p>`).join('')}</div><div class="lyr-src">Lyrics from LRCLIB · not timed to the music</div>`;
   else el.innerHTML = `<div class="lyr-msg">${r.instrumental ? `<b>Instrumental</b>Nothing to sing along to — just enjoy the music.` : r.offline ? `<b>You're offline</b>Lyrics need an internet connection the first time you open them.` : `<b>No lyrics yet</b>We couldn't find lyrics for this song.`}</div>`;
@@ -560,7 +564,7 @@ function prevFor(t) {
 }
 function tickPreview() {
   if (!pv?.lines || !fpOpen) return;
-  const now = (P.time || 0) + 0.3;
+  const now = nowTime() + 0.15;
   let i = -1; for (let k = 0; k < pv.lines.length && pv.lines[k].t <= now; k++) i = k;
   const ll = $('#fullplayer .fp-lyrline');
   if (ll && i !== pv.idx) {
