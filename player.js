@@ -582,14 +582,26 @@ export function radioPicks(seedIds, n = 30, exclude = []) {
   for (let i = 1; i < out.length; i++) if (S.byId.get(out[i]).ak === S.byId.get(out[i - 1]).ak) { const j = out.findIndex((x, k) => k > i && S.byId.get(x).ak !== S.byId.get(out[i - 1]).ak); if (j > 0) [out[i], out[j]] = [out[j], out[i]]; }
   return out;
 }
-export function startRadio(seedIds, name) {
+// radio stations made this session (so the radio page shows exactly what's playing)
+export const radios = new Map();
+export function makeRadio(seedIds, name) {
   const t = S.byId.get(seedIds[0]);
-  const picks = radioPicks(seedIds, 40);
-  const first = seedIds.length === 1 ? [seedIds[0]] : [];
-  const ids = [...first, ...picks];
-  if (!ids.length) return toastFn('Couldn’t find similar songs right now', 'offline');
+  const ids = [...(seedIds.length === 1 ? [seedIds[0]] : []), ...radioPicks(seedIds, 40)];
+  if (!ids.length) return null;
+  const rid = seedIds.length === 1 ? seedIds[0] : 'r' + Date.now().toString(36);
+  radios.set(rid, { rid, name: name || `${t?.t || 'Song'} Radio`, seeds: seedIds.slice(0, 25), ids, seed: seedIds[0] });
+  return rid;
+}
+export function radioFor(rid) {
+  if (!radios.has(rid) && S.byId.has(rid)) makeRadio([rid]);   // e.g. after reopening the app on a radio page
+  return radios.get(rid) || null;
+}
+export function startRadio(seedIds, name, rid = null) {
+  rid = rid || makeRadio(seedIds, name);
+  const r = rid && radios.get(rid);
+  if (!r) { toastFn('Couldn’t find similar songs right now', 'offline'); return null; }
   P.shuffle = false;
-  playList(ids, 0, { type: 'radio', id: seedIds[0], key: 'radio:' + seedIds[0], name: name || `${t?.t || 'Song'} Radio` });
-  P.radioSeed = seedIds.slice(0, 20);
-  toastFn(`📻 ${name || (t?.t + ' Radio')} — similar songs from your library`);
+  playList(r.ids, 0, { type: 'radio', id: rid, key: 'radio:' + rid, name: r.name });
+  P.radioSeed = r.seeds.slice(0, 20);
+  return rid;
 }

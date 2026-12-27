@@ -1,5 +1,6 @@
 // Amber — app shell
-import { armMore, clearMore } from './ui.js';
+import { armMore, clearMore, goRadio } from './ui.js';
+import { radioFor, radios, makeRadio } from './player.js';
 import { icon } from './icons.js';
 import {
   S, on, loadLibrary, loadState, refreshStatus, refreshAvail, refreshPins, toggleLike, createPlaylist, addToPlaylist,
@@ -54,6 +55,7 @@ function render(keepScroll = false) {
     case 'playlist': html = V.playlistView(route.arg); break;
     case 'liked': html = V.liked(); break;
     case 'mix': html = V.mixView(route.arg); break;
+    case 'radio': html = V.radioView(route.arg); break;
     case 'genre': html = V.genreView(route.arg); break;
     case 'collection': html = V.collectionView(route.arg); break;
     case 'downloads': html = V.downloads(); break;
@@ -697,7 +699,8 @@ document.addEventListener('click', async (e) => {
   if ((x = a('[data-savemix]'))) return saveMixAsPlaylist(x.dataset.savemix);
   if ((x = a('[data-genreset]'))) { await setAlbumGenre(x.dataset.album, x.dataset.genreset || null); return V.fillGenres(); }
   if ((x = a('[data-genrechange]'))) { await changeGenrePrompt(x.dataset.genrechange); return V.fillGenres(); }
-  if ((x = a('[data-radio-artist]'))) { const ar = S.artistByKey.get(x.dataset.radioArtist); if (ar) startRadio(ar.tracks.slice(0, 25), `${ar.name} Radio`); return; }
+  if ((x = a('[data-radio-artist]'))) { const ar = S.artistByKey.get(x.dataset.radioArtist); if (ar) goRadio(ar.tracks.slice(0, 25), `${ar.name} Radio`); return; }
+  if ((x = a('[data-radio-new]'))) { const r = radioFor(x.dataset.radioNew); if (r) { radios.delete(r.rid); const rid = makeRadio(r.seeds, r.name); startRadio(r.seeds, r.name, rid); if (rid !== r.rid) location.hash = '#/radio/' + encodeURIComponent(rid); else rerender(); toast('New picks'); } return; }
   if ((x = a('[data-rmq]'))) { e.preventDefault(); e.stopPropagation(); S.state.recentSearches = (S.state.recentSearches || []).filter((q) => q !== x.dataset.rmq); saveState(['recentSearches']); render(true); return; }
   if ((x = a('[data-clearq]'))) { S.state.recentSearches = []; saveState(['recentSearches']); render(true); return; }
   if ((x = a('[data-surprise]'))) {

@@ -1,5 +1,5 @@
 // Amber — pages
-import { progressive } from './ui.js';
+import { progressive, radioArt } from './ui.js';
 import { icon } from './icons.js';
 import {
   S, esc, fmtLong, fmtTime, greeting, mixes, mix, madeLists, thisIsFor, search, playlist, daySeed, shuffleArr, pinState, setPinned,
@@ -10,7 +10,7 @@ import {
   mixCard, playlistCard, collCard, shelf, trackList, virtualList, trackRow, registerList, contextIds, toast,
   editPlaylist, artistOrder, prompt,
 } from './ui.js';
-import { P } from './player.js';
+import { P, radioFor } from './player.js';
 
 const view = () => $('#view');
 const setWash = (c) => { view().style.setProperty('--wash', c || '#2a1f10'); };
@@ -349,6 +349,14 @@ export function liked() {
     key: 'liked', ids, title: 'Liked Songs', type: 'Playlist', art: likedArt(), sub: 'You', color: '#5b2d6e',
     empty: `<div class="pad empty">${icon('heart', 54)}<div class="big">Songs you like will appear here</div><div>Save songs by tapping the heart icon.</div></div>`,
   });
+}
+export function radioView(id) {
+  const r = radioFor(id);
+  if (!r) return notFound();
+  const seed = S.byId.get(r.seed);
+  const desc = r.seeds.length === 1 && seed ? `Songs that sound like “${seed.t}” by ${seed.a}, and artists like ${seed.a} — all from your library.` : 'Songs that sound like these, and artists like them — all from your library.';
+  const extraActions = `<button class="pill-btn" data-radio-new="${esc(id)}" title="Pick a fresh set of songs">${icon('refresh', 16)} New picks</button>`;
+  return listPage({ key: 'radio:' + id, ids: r.ids, title: r.name, type: 'Radio', art: radioArt(r), desc, sub: 'Amber', color: '#3a2c5e', extraActions });
 }
 export function mixView(id) {
   const m = mix(id);

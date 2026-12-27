@@ -4,7 +4,7 @@ import {
   S, esc, hashHue, fmtTime, isAvail, toggleLike, createPlaylist, addToPlaylist, removeFromPlaylist,
   playlist, mix, madeLists, setPinned, pinState, artistKey, emit, toggleHidden,
 } from './store.js';
-import { P, playList, playNext, addToQueue, toggle, albumShuffle, startRadio, setSleep, cancelSleep } from './player.js';
+import { P, playList, playNext, addToQueue, toggle, albumShuffle, startRadio, setSleep, cancelSleep, radioFor } from './player.js';
 
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -164,6 +164,18 @@ function rgbToHsl(r, g, b) {
 }
 
 // ---------------------------------------------------------------- contexts (what a play button plays)
+// start a radio and take you to its page (closing Now Playing if it's open)
+export function goRadio(seedIds, name) {
+  const rid = startRadio(seedIds, name);
+  if (!rid) return;
+  if (document.body.classList.contains('fp-on')) document.querySelector('#fullplayer [data-closefull]')?.click();
+  location.hash = '#/radio/' + encodeURIComponent(rid);
+}
+export function radioArt(r) {
+  const t = S.byId.get(r.seed), img = t?.ta ? t.img : t?.album?.art ? (t.album.img || t.album.id) : null;
+  const hue = [...(r.seed || 'x')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+  return `<div class="mix-cover radio" style="--c:hsl(${hue} 45% 32%)">${img ? `<img class="bgimg" src="art/${img}.jpg" loading="lazy" alt="">` : ''}<div class="kind">${icon('radio', 14)} Radio</div><div class="lbl">${esc(r.name.replace(/ Radio$/, ''))}</div><div class="bar"></div></div>`;
+}
 export function contextIds(key) {
   const [type, ...rest] = key.split(':'); const id = rest.join(':');
   switch (type) {
@@ -178,6 +190,7 @@ export function contextIds(key) {
     case 'songs': return S.tracks.filter((t) => t.c === 'music').map((t) => t.i);
     case 'mac': return S.albums.filter((a) => a.mac).flatMap((a) => a.tracks);
     case 'track': return [id];
+    case 'radio': return radioFor(id)?.ids || [];
     default: return [];
   }
 }
@@ -193,6 +206,7 @@ export function contextName(key) {
     case 'collection': return S.collections[id];
     case 'downloads': return 'Downloaded';
     case 'mac': return 'On This Mac';
+    case 'radio': return radioFor(id)?.name || 'Radio';
     default: return '';
   }
 }
@@ -335,7 +349,7 @@ export function trackMenu(ids, x, y, { listKey, idx } = {}) {
   const items = [
     { label: 'Play next', icon: 'queue', action: () => { playNext(ids); toast(ids.length > 1 ? `${ids.length} songs will play next` : 'Playing next'); } },
     { label: 'Add to queue', icon: 'list', action: () => { addToQueue(ids); toast(ids.length > 1 ? `Added ${ids.length} songs to queue` : 'Added to queue'); } },
-    { label: ids.length > 1 ? 'Start radio from these' : 'Start song radio', icon: 'radio', action: () => startRadio(ids, ids.length > 1 ? 'Your Radio' : null) },
+    { label: ids.length > 1 ? 'Start radio from these' : 'Start song radio', icon: 'radio', action: () => goRadio(ids, ids.length > 1 ? 'Your Radio' : null) },
     '-',
     { label: 'Add to playlist', icon: 'plus', sub: () => playlistSub(ids) },
     { label: allLiked ? 'Remove from Liked Songs' : 'Save to Liked Songs', icon: allLiked ? 'heartFill' : 'heart', action: () => { for (const id of ids) if (S.likes.has(id) === allLiked) toggleLike(id); toast(allLiked ? 'Removed from Liked Songs' : 'Added to Liked Songs'); } },
@@ -377,7 +391,7 @@ export function ctxMenu(key, x, y) {
   const items = [
     { label: 'Play', icon: 'play', action: () => playCtx(key) },
     { label: 'Shuffle', icon: 'shuffle', action: () => playCtx(key, { shuffle: true, randomStart: true, start: -1 }) },
-    ...(['artist', 'album', 'playlist', 'liked', 'mix'].includes(type) && ids.length ? [{ label: type === 'artist' ? 'Start artist radio' : 'Start radio', icon: 'radio', action: () => startRadio(ids.slice(0, 25), `${contextName(key)} Radio`) }] : []),
+    ...(['artist', 'album', 'playlist', 'liked', 'mix'].includes(type) && ids.length ? [{ label: type === 'artist' ? 'Start artist radio' : 'Start radio', icon: 'radio', action: () => goRadio(ids.slice(0, 25), `${contextName(key)} Radio`) }] : []),
     ...(['artist', 'genre', 'collection', 'songs'].includes(type) ? [{ label: 'Album shuffle', icon: 'albums', action: () => albumShuffle(albumsFor(ids), 'Album Shuffle') }] : []),
     { label: 'Play next', icon: 'queue', action: () => { playNext(ids); toast('Playing next'); } },
     { label: 'Add to queue', icon: 'list', action: () => { addToQueue(ids); toast(`Added ${ids.length} songs to queue`); } },
