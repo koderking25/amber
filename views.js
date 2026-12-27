@@ -1,4 +1,5 @@
 // Amber — pages
+import { progressive } from './ui.js';
 import { icon } from './icons.js';
 import {
   S, esc, fmtLong, fmtTime, greeting, mixes, mix, madeLists, thisIsFor, search, playlist, daySeed, shuffleArr, pinState, setPinned,
@@ -182,13 +183,13 @@ export function library(tab = 'albums', params) {
     list.sort(cmp);
     body = `<div class="toolbar"><input class="filter-in" data-libfilter value="${esc(f)}" placeholder="Filter ${list.length} albums">
       <div class="seg">${[['name', 'A–Z'], ['artist', 'Artist'], ['added', 'Recently added'], ['year', 'Year']].map(([k, n]) => `<button class="${k === sort ? 'on' : ''}" data-libsort="${k}">${n}</button>`).join('')}</div></div>
-      <div class="grid" style="margin-top:14px">${list.map((a) => albumCard(a)).join('')}</div>`;
+      <div class="grid" style="margin-top:14px">${progressive(list, (a) => albumCard(a))}</div>`;
   } else if (tab === 'artists') {
     const f = params.get('f') || '';
     let list = S.artists.filter((a) => a.tracks.length >= 1);
     if (f) { const nf = norm(f); list = list.filter((a) => a.q.includes(nf)); }
     body = `<div class="toolbar"><input class="filter-in" data-libfilter value="${esc(f)}" placeholder="Filter ${list.length} artists"></div>
-      <div class="grid" style="margin-top:14px">${list.map(artistCard).join('')}</div>`;
+      <div class="grid" style="margin-top:14px">${progressive(list, artistCard)}</div>`;
   } else if (tab === 'songs') {
     const sortKey = params.get('sort') || S.state.settings.sort_songs || 't', dir = +(params.get('dir') || 1);
     const f = params.get('f') || '';
@@ -381,7 +382,7 @@ export function collectionView(key) {
   const desc = { creations: 'Your own songs, covers, mixes and projects.', shows: 'Morning shows, radio shows, podcasts and announcements.', sounds: 'Sound effects, soundscapes, stems and practice audio.', comedy: 'Sketches and stand-up.', spiritual: 'Recitations.', kids: 'Songs and lullabies for little ones.', music: 'Every album from your CDs.' }[key];
   return `<div class="hero"><div class="hero-art">${collArt(key)}</div><div class="hero-meta"><div class="hero-type">Collection</div><h1 class="hero-title">${esc(name)}</h1><div class="hero-desc">${esc(desc || '')}</div><div class="hero-sub">${albums.length} folders • ${ids.length} items</div></div></div>
     ${actions('collection:' + key, ids)}
-    ${key === 'music' ? '' : `<section class="pad"><h2 class="h2" style="margin:6px 0 16px">Folders</h2><div class="grid">${albums.map((a) => albumCard(a, `${a.tracks.length} item${a.tracks.length === 1 ? '' : 's'}`)).join('')}</div></section>`}
+    ${key === 'music' ? '' : `<section class="pad"><h2 class="h2" style="margin:6px 0 16px">Folders</h2><div class="grid">${progressive(albums, (a) => albumCard(a, `${a.tracks.length} item${a.tracks.length === 1 ? '' : 's'}`))}</div></section>`}
     <section class="shelf"><div class="pad shelf-head"><h2 class="h2">Everything</h2></div>${ids.length > 400 ? virtualList(ids, 'collection:' + key) : trackList(ids, 'collection:' + key)}</section>`;
 }
 // Everything found in this Mac's own folders, sorted into the same collections as the SSD
@@ -580,6 +581,7 @@ function watchGenres() {
 export async function fillGenres() {
   const head = $('#genre-head'), list = $('#genre-list'), st = $('#genre-status');
   genreData = await (await fetch('/api/genres')).json();
+  if (genreData?.counts?.corrected == null) { if ($('#genre-status')) $('#genre-status').textContent = 'The genre check runs on your Mac.'; return; }
   const c = genreData.counts;
   const prog = genreData.running ? `Checking online… ${genreData.done.toLocaleString()} of ${genreData.total.toLocaleString()} albums` : genreData.finishedAt ? `Checked ${c.checked.toLocaleString()} albums on ${new Date(genreData.finishedAt).toLocaleDateString()}` : 'Not checked yet';
   const counts = `${c.corrected.toLocaleString()} corrected · ${(c.suggested || 0).toLocaleString()} suggestions · ${c.confirmed.toLocaleString()} confirmed · ${c.notFound.toLocaleString()} not found online`;

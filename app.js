@@ -1,4 +1,5 @@
 // Amber — app shell
+import { armMore, clearMore } from './ui.js';
 import { icon } from './icons.js';
 import {
   S, on, loadLibrary, loadState, refreshStatus, refreshAvail, refreshPins, toggleLike, createPlaylist, addToPlaylist,
@@ -38,7 +39,7 @@ function render(keepScroll = false) {
   document.body.dataset.route = route.name;
   const wrap = $('#view-wrap');
   const y = wrap.scrollTop;
-  clearVirtual();
+  clearVirtual(); clearMore();
   lists.clear();
   const v = $('#view');
   v.style.removeProperty('--hc');
@@ -67,6 +68,7 @@ function render(keepScroll = false) {
   if (!keepScroll) { v.classList.remove('enter'); void v.offsetWidth; v.classList.add('enter'); }
   wrap.scrollTop = keepScroll ? y : 0;
   renderVirtual(true);
+  armMore(v);
   onScroll();
   renderSidebar();
   const si = $('#search-input');

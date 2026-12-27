@@ -504,3 +504,6 @@ body.phone #fullplayer .np-card:nth-child(2) { animation-delay: .04s; } body.pho
 @keyframes npIn { from { opacity: 0; transform: translateY(14px); } }
 /* nothing in Now Playing should catch iOS's grey tap flash */
 body.phone #fullplayer * { -webkit-tap-highlight-color: transparent; }
+
+/* covers on mix tiles: no extra colour filter on the phone (cheaper to scroll) */
+body.phone .mix-cover .bgimg { filter: none; }

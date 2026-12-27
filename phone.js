@@ -103,7 +103,7 @@ async function fetchData(name, onProgress) {
   const cache = await caches.open('amber-data');
   const key = BASE + '__data/' + name;
   const have = await cache.match(key);
-  const fresh = async () => {
+  const fresh = async (onProgress) => {
     const m = await meta(name); if (!m) return null;
     const cur = await cache.match(key);
     if (cur && cur.headers.get('x-etag') === m.etag) return null;
@@ -135,8 +135,10 @@ async function fetchData(name, onProgress) {
     await cache.put(key, new Response(blob, { headers: { 'x-etag': m.etag } }));
     return blob;
   };
-  if (have) return { blob: await have.blob(), refresh: fresh };
-  const blob = await fresh(); return { blob, refresh: fresh };
+  // background refreshes never show progress: only the very first download has a loading screen
+  const refresh = () => fresh(null);
+  if (have) return { blob: await have.blob(), refresh };
+  const blob = await fresh(onProgress); return { blob, refresh };
 }
 
 // ------------------------------------------------------------------ library + state

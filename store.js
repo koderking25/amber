@@ -17,6 +17,12 @@ export const artistKey = (a) => norm(primaryArtist(a)).replace(/^the\s+/, '').re
 const MUSIC = 'music';
 
 export async function loadLibrary() {
+  await loadLibraryNow();
+  // work out mixes and Amber's playlists in a quiet moment, so opening Home later doesn't wait for it
+  const idle = window.requestIdleCallback || ((f) => setTimeout(f, 400));
+  if (S.ready) idle(() => { try { mixes(); madeLists(); } catch {} }, { timeout: 3000 });
+}
+async function loadLibraryNow() {
   mixMem = null; madeMem = null;
   const r = await fetch('/api/library');
   const lib = await r.json();

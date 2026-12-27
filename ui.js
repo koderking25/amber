@@ -503,3 +503,26 @@ export function likeFx(btn, on, rect) {
   document.body.appendChild(layer);
   setTimeout(() => layer.remove(), 1600);
 }
+
+// ---- long grids: draw what's on screen first, add the rest as you scroll (keeps big pages instant)
+const moreSets = new Map(); let moreN = 0, moreIO = null;
+export function progressive(items, fn, first = 48) {
+  if (items.length <= first + 24) return items.map(fn).join('');
+  const k = 'm' + (++moreN); moreSets.set(k, { items, fn, at: first });
+  return items.slice(0, first).map(fn).join('') + `<i class="more-sentinel" data-more="${k}"></i>`;
+}
+export function armMore(root = document) {
+  moreIO ||= new IntersectionObserver((es) => {
+    for (const e of es) {
+      if (!e.isIntersecting) continue;
+      const el = e.target, s = moreSets.get(el.dataset.more);
+      moreIO.unobserve(el);
+      if (!s || !el.isConnected) continue;
+      const next = s.items.slice(s.at, s.at + 96); s.at += next.length;
+      el.insertAdjacentHTML('beforebegin', next.map(s.fn).join(''));
+      if (s.at >= s.items.length) { el.remove(); moreSets.delete(el.dataset.more); } else moreIO.observe(el);
+    }
+  }, { root: document.getElementById('view-wrap'), rootMargin: '1500px 0px' });
+  for (const el of root.querySelectorAll('.more-sentinel')) moreIO.observe(el);
+}
+export function clearMore() { moreSets.clear(); moreIO?.disconnect(); }
