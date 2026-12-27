@@ -47,6 +47,16 @@ async function loadLibraryNow() {
   // each song's picture: its own cover when one was found online (songs from YouTube), else its album's
   for (const t of S.tracks) t.img = t.ta ? 't-' + t.i : t.album?.art ? t.album.img : null;
   S.artistInfo = new Map(Object.entries(lib.artistInfo || {}).map(([n, v]) => [artistKey(n), v]));
+  // related artists (from Deezer), both ways round, as artist keys
+  S.related = new Map();
+  for (const [n, list] of Object.entries(lib.related || {})) {
+    const k = artistKey(n);
+    list.forEach((m, i) => {
+      const b = artistKey(m); if (!b || b === k) return;
+      const w = 1 - i / Math.max(40, list.length) * 0.6;   // the first ones are the closest
+      for (const [x, y] of [[k, b], [b, k]]) { let mm = S.related.get(x); if (!mm) S.related.set(x, (mm = new Map())); mm.set(y, Math.max(mm.get(y) || 0, w)); }
+    });
+  }
   // Artists (music only, so podcasts/sfx don't clutter)
   const arts = new Map();
   for (const t of S.tracks) {
@@ -676,4 +686,21 @@ export function parseLrc(s) {
     for (const m of tags) out.push({ t: +m[1] * 60 + +m[2], text });
   }
   return out.sort((a, b) => a.t - b.t);
+}
+
+// how alike two songs sound, 0…1, from what the Mac measured in the files: tempo (half/double time
+// counts as close), how strong the beat is, brightness, loud-vs-soft movement, loudness, stereo width
+export function soundLike(a, b) {
+  if (!a || !b) return null;
+  const [t1, b1, l1, d1, h1, w1] = a, [t2, b2, l2, d2, h2, w2] = b;
+  const lt = Math.abs(Math.log2(t1 / t2)), dt = Math.min(lt, Math.abs(lt - 1) + 0.08);
+  const z = (dt / 0.09) ** 2 + ((b1 - b2) / 0.22) ** 2 + (Math.log((h1 + 0.02) / (h2 + 0.02)) / 0.45) ** 2
+    + ((d1 - d2) / 4.5) ** 2 + ((l1 - l2) / 7) ** 2 + ((w1 - w2) / 0.12) ** 2;
+  return Math.exp(-z / 6);
+}
+export function meanSound(list) {
+  const fx = list.map((t) => t?.fx).filter(Boolean); if (!fx.length) return null;
+  const m = [0, 0, 0, 0, 0, 0];
+  for (const f of fx) for (let i = 0; i < 6; i++) m[i] += (i === 0 ? Math.log2(f[0]) : f[i]) / fx.length;
+  m[0] = 2 ** m[0]; return m;
 }

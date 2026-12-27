@@ -1,5 +1,5 @@
 // Amber — playback engine (two decks → gapless + crossfade)
-import { S, isAvail, recordPlay, recordContext, saveState, shuffleArr, logListen, savePosition, flushStateNow, recordSkip, songLove, similarArtists, recentlySkipped } from './store.js';
+import { S, isAvail, recordPlay, recordContext, saveState, shuffleArr, logListen, savePosition, flushStateNow, recordSkip, songLove, similarArtists, recentlySkipped, soundLike, meanSound } from './store.js';
 
 const mk = () => { const a = new Audio(); a.preload = 'auto'; a.crossOrigin = 'anonymous'; return a; };
 const decks = [mk(), mk()];
@@ -524,25 +524,44 @@ export function radioPicks(seedIds, n = 30, exclude = []) {
   const colls = new Set(seeds.map((t) => t.c));
   // artists like the seed's: from your compilations, your playlists and what you play back to back
   const simTo = new Map();
-  for (const [a, cnt] of artists) for (const [b, sm] of similarArtists(a, 30)) simTo.set(b, Math.max(simTo.get(b) || 0, sm * Math.min(1, (cnt / seeds.length) * 2)));
+  for (const [a, cnt] of artists) {
+    const share = Math.min(1, (cnt / seeds.length) * 2);
+    for (const [b, sm] of similarArtists(a, 30)) simTo.set(b, Math.max(simTo.get(b) || 0, sm * share));
+    // artists Deezer lists as related to this one (real-world similarity, not just your own habits)
+    for (const [b, w] of S.related?.get(a) || []) simTo.set(b, Math.max(simTo.get(b) || 0, 0.55 * w * share + (simTo.get(b) || 0) * 0.5));
+  }
+  const seedFx = meanSound(seeds);
+  // a genre that covers a big part of the library ("Rock/Pop") says little on its own
+  const gShare = new Map(); for (const g of genres.keys()) gShare.set(g, S.tracks.filter((x) => x.g === g).length / Math.max(1, S.tracks.length));
+  const titleKey = (x) => (x.t || '').toLowerCase().replace(/\s*[([].*$/, '').replace(/[^a-z0-9]+/g, '');
+  const seedTitles = new Set(seeds.map(titleKey));
   const recentCut = Date.now() - 3 * 864e5, lastPlayed = S.state.lastPlayed || {}, plays = S.state.plays || {};
   const scored = [];
   for (const t of S.tracks) {
     if (skip.has(t.i) || S.hidden.has(t.i) || !colls.has(t.c) || t.du < 45) continue;
     const sameArtist = artists.has(t.ak) && !/^various/.test(t.ak), sameGenre = t.g && genres.has(t.g);
     const sim = simTo.get(t.ak) || 0;
-    if (!sameArtist && !sameGenre && sim < 0.08) continue; // must share the artist, the genre or a strong link — a matching year alone isn't "similar"
+    const snd = seedFx && t.fx ? soundLike(seedFx, t.fx) : null;
+    if (!sameArtist && !sameGenre && sim < 0.08) continue;
+    if (seedTitles.has(titleKey(t))) continue;
+    if (/bpm[_ ]?\d|_[a-g][♭#b]?_(major|minor)|\bstems?\b|\bbacking track\b|^track \d+$/i.test(t.t)) continue;   // practice files, not songs               // another copy of the song you started from
+    const broad = sameGenre && (gShare.get(t.g) || 0) > 0.12;
+    // only the (broad) genre in common: it has to actually sound like the song too
+    if (!sameArtist && sim < 0.08 && broad && (snd == null || snd < 0.3)) continue; // must share the artist, the genre or a strong link — a matching year alone isn't "similar"
     let sc = 0;
     if (sameArtist) sc += 2.2;
-    if (sameGenre) sc += 2 * (genres.get(t.g) / seeds.length) + 0.6;
-    if (sim) sc += Math.min(2.5, sim * 4);
+    if (sameGenre) sc += (broad ? 0.9 : 2) * (genres.get(t.g) / seeds.length) + (broad ? 0.2 : 0.6);
+    if (sim) sc += Math.min(3, sim * 4.5);
+    // sounds like the song you started from (tempo, beat, energy, brightness): the biggest signal when we have it
+    if (snd != null) sc += snd * 4 - 1.3;
+    else if (seedFx) sc -= 0.3;                                // not measured yet: slightly behind ones we know match
     sc += songLove(t) * 1.2;                                  // what you love comes up more, what you skip less
     if (recentlySkipped(t.i)) sc -= 2.5;
     if ((lastPlayed[t.i] || 0) > recentCut) sc -= 0.8;        // keep it fresh
     if (!plays[t.i]) sc += 0.25;                              // and leave room for discovery
-    if (yr && t.y) { const dy = Math.abs(t.y - yr); sc += dy <= 3 ? 1.4 : dy <= 8 ? 0.7 : dy > 20 ? -0.5 : 0; }
+    if (yr && t.y) { const dy = Math.abs(t.y - yr); sc += dy <= 3 ? 0.8 : dy <= 8 ? 0.4 : dy > 20 ? -0.4 : 0; }   // album years are fuzzy (best-ofs), so a lighter touch
     if (albums.has(t.al)) sc -= 0.8;
-    if (sc > 1.2 && isAvail(t.i)) scored.push([Math.pow(Math.random(), 1 / sc), t]);
+    if (sc > 1.2 && isAvail(t.i)) scored.push([Math.pow(Math.random(), 1 / (sc * sc)), t]);   // squared: the best fits clearly win, with a little variety
   }
   scored.sort((a, b) => b[0] - a[0]);
   const out = [], perArtist = new Map();

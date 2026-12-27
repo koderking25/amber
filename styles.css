@@ -725,3 +725,7 @@ body:not(.phone) .fp-vol { margin-top: 14px; }
 .fx-glow { border-radius: 50%; background: radial-gradient(circle, rgba(255,200,110,.75), rgba(255,140,90,.25) 45%, transparent 70%); }
 
 .more-sentinel { grid-column: 1 / -1; display: block; height: 1px; }
+
+/* shuffle on: a dot under the icon too, like Spotify, so it's obvious at a glance */
+.act-btn[data-shuffle] { position: relative; }
+.act-btn[data-shuffle].on::after { content: ''; position: absolute; left: 50%; bottom: 1px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--accent); }

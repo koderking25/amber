@@ -25,7 +25,10 @@ document.addEventListener('click', (e) => {
   if (Date.now() < suppressClick) { e.preventDefault(); e.stopPropagation(); return; }
   // one tap on a song plays it (the Mac selects on click and plays on double-click)
   const row = e.target.closest('.trow');
-  if (row && !e.target.closest('button, a, input')) {
+  // like Spotify on a phone: tapping anywhere on a song plays it (the small artist/album names inside the
+  // row are links on the Mac, but on a phone they're too easy to hit by accident — use the ⋯ menu for those)
+  if (row && !e.target.closest('button, input')) {
+    e.preventDefault();
     e.stopPropagation();
     if (row.classList.contains('unavail')) { toast('This song isn’t in your OneDrive yet, so it only plays on your Mac'); return; }
     if (row.classList.contains('playing') && P.current === row.dataset.id) { $('#player [data-fullplayer]')?.click(); return; }

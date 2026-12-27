@@ -676,7 +676,9 @@ document.addEventListener('click', async (e) => {
     const key = x.dataset.shuffle;
     // Already playing this list → just shuffle (or unshuffle) what comes next; the current song keeps playing.
     if (ctxIsCurrent(key) && P.current) { toggleShuffle(); toast(P.shuffle ? 'Shuffle on — the current song keeps playing' : 'Shuffle off — back to the original order'); return; }
-    return playCtx(key, { shuffle: true, randomStart: true, start: -1 });
+    const r = playCtx(key, { shuffle: true, randomStart: true, start: -1 });
+    toast('Shuffle on');
+    return r;
   }
   if ((x = a('[data-pin]'))) {
     const ids = contextIds(x.dataset.pin); const ps = pinState(ids);
