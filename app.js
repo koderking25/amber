@@ -5,7 +5,7 @@ import { icon } from './icons.js';
 import {
   S, on, loadLibrary, loadState, refreshStatus, refreshAvail, refreshPins, toggleLike, createPlaylist, addToPlaylist,
   playlist, esc, fmtTime, saveState, norm, setPinned, pinState, isAvail, movePlaylistTrack, mixes, toggleHidden,
-  cds, mix, getLyrics, parseLrc,
+  cds, mix, getLyrics, parseLrc, forgetLyrics,
 } from './store.js';
 import {
   P, onPlayer, toggle, next, prev, seek, seekBy, setVolume, toggleMute, toggleShuffle, cycleRepeat, getUpcoming,
@@ -401,13 +401,23 @@ function lyricsPanel(t) {
   return `<div class="lyrics" data-lyr="${t.i}"><div class="lyr-msg"><span class="lyr-dots"><i></i><i></i><i></i></span></div></div>`;
 }
 const gapHtml = '<span class="lyr-dots"><i></i><i></i><i></i></span>';
-async function fillLyrics(t) {
+let lyrAiT = 0;
+async function fillLyrics(t, tries = 0) {
   const r = await getLyrics(t);
+  clearTimeout(lyrAiT);
+  // the Mac is timing this song by listening right now: ask again in a little while and show the result
+  if (r.aiPending && tries < 10) lyrAiT = setTimeout(() => {
+    if (!$(`#fullplayer .lyrics[data-lyr="${t.i}"]`)) return;
+    forgetLyrics(t.i);
+    getLyrics(t).then((n) => { if (n.ai || !n.aiPending) fillLyrics(t, 99); else fillLyrics(t, tries + 1); });
+  }, 15000);
   const el = $(`#fullplayer .lyrics[data-lyr="${t.i}"]`); if (!el) return;
   let lines = r.synced ? parseLrc(r.synced) : null;
   if (lines?.length) {
     // lyrics lined up with your recording also say when each line's singing ends: fill at that pace
     if (Array.isArray(r.ends) && r.ends.length === lines.length) lines.forEach((l, i) => { l.e = r.ends[i]; });
+    // timed by listening (the AI on the Mac): when each word is sung, so the fill moves word by word
+    if (Array.isArray(r.words) && r.words.length === lines.length) lines.forEach((l, i) => { l.wt = wordMarks(l.text, r.words[i]); });
     // an instrumental intro gets the breathing dots too
     if (lines[0].t > 5) lines.unshift({ t: 0.4, text: '' });
     const du = t.du || P.duration || 0;
@@ -416,14 +426,31 @@ async function fillLyrics(t) {
       const span = Math.max(0.6, nx - l.t);
       const guess = Math.min(span * 0.9, 1.4 + l.text.length * 0.11);
       const fill = !l.text ? span : l.e > l.t ? Math.max(0.5, Math.min(span, l.e - l.t)) : guess;
-      return { t: l.t, end: nx, fill, gap: !l.text };
+      return { t: l.t, end: nx, fill, gap: !l.text, wt: l.wt, e: l.e };
     });
     lyrIdx = -1;
     el.dataset.synced = '1';
-    el.innerHTML = lines.map((l, i) => `<p data-t="${l.t}" data-i="${i}"${l.text ? '' : ' class="gap"'}>${l.text ? `<span>${esc(l.text)}</span>` : gapHtml}</p>`).join('') + `<div class="lyr-src">Lyrics from LRCLIB${r.matched ? ' · timed to your recording' : ''}</div>`;
+    el.innerHTML = lines.map((l, i) => `<p data-t="${l.t}" data-i="${i}"${l.text ? '' : ' class="gap"'}>${l.text ? `<span>${esc(l.text)}</span>` : gapHtml}</p>`).join('') + `<div class="lyr-src">Lyrics from LRCLIB${r.ai ? ' · timed word by word to your recording' : r.matched ? ' · timed to your recording' : ''}${r.aiPending ? ' · <span class="lyr-ai">fine-tuning to your recording…</span>' : ''}</div>`;
     syncLyrics(true); lyrLoop();
   } else if (r.plain) el.innerHTML = `<div class="lyr-plain">${r.plain.split(/\n/).map((x) => `<p>${esc(x) || '&nbsp;'}</p>`).join('')}</div><div class="lyr-src">Lyrics from LRCLIB · not timed to the music</div>`;
   else el.innerHTML = `<div class="lyr-msg">${r.instrumental ? `<b>Instrumental</b>Nothing to sing along to — just enjoy the music.` : r.offline ? `<b>You're offline</b>Lyrics need an internet connection the first time you open them.` : `<b>No lyrics yet</b>We couldn't find lyrics for this song.`}</div>`;
+}
+// where each sung word sits in its line (share of the characters), with the time it's sung
+const nWord = (w) => w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’']/g, '').replace(/[^a-z0-9]+/g, '');
+function wordMarks(text, times) {
+  if (!Array.isArray(times) || !text) return null;
+  const out = []; let k = 0;
+  const re = /\S+/g; let m;
+  while ((m = re.exec(text))) { if (!nWord(m[0])) continue; if (k >= times.length) break; out.push({ t: times[k++], c0: m.index / text.length, c1: (m.index + m[0].length) / text.length }); }
+  return out.length && k === times.length ? out : null;
+}
+function wordFill(L, now) {
+  const w = L.wt; if (now < w[0].t) return 0;
+  let k = 0; while (k + 1 < w.length && w[k + 1].t <= now) k++;
+  const tn = k + 1 < w.length ? w[k + 1].t : (L.e > w[k].t ? L.e : w[k].t + 0.6);
+  const f = Math.max(0, Math.min(1, (now - w[k].t) / Math.max(0.12, Math.min(tn - w[k].t, 0.9))));
+  const to = k + 1 < w.length ? w[k + 1].c0 : 1;
+  return Math.min(1, w[k].c0 + f * (to - w[k].c0));
 }
 function lyrLoop() {
   cancelAnimationFrame(lyrRaf); clearTimeout(lyrRaf);
@@ -444,7 +471,7 @@ function syncLyrics(jump = false) {
   el.classList.toggle('free', free);
   // the line being sung fills from left to right (across wrapped rows too)
   const cur = ps[i];
-  if (cur) { const L = lyr[i]; const p = Math.max(0, Math.min(1, (now - L.t) / L.fill)); cur.style.setProperty('--p', (p * 100).toFixed(1) + '%'); cur.style.setProperty('--pp', p.toFixed(3)); cur.classList.toggle('ending', L.gap && L.end - now < 0.6); }
+  if (cur) { const L = lyr[i]; const p = L.wt ? wordFill(L, now) : Math.max(0, Math.min(1, (now - L.t) / L.fill)); cur.style.setProperty('--p', (p * 100).toFixed(1) + '%'); cur.style.setProperty('--pp', p.toFixed(3)); cur.classList.toggle('ending', L.gap && L.end - now < 0.6); }
   if (i === lyrIdx && !jump) return;
   const prev = lyrIdx; lyrIdx = i;
   if (ps[prev]) { ps[prev].classList.remove('on', 'ending'); ps[prev].style.removeProperty('--p'); }

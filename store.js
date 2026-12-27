@@ -677,6 +677,7 @@ export function getLyrics(t) {
   p.then((r) => { if (r.offline) lyrMem.delete(t.i); });
   return p;
 }
+export const forgetLyrics = (id) => lyrMem.delete(id);
 export function parseLrc(s) {
   const out = [];
   for (const line of String(s || '').split(/\r?\n/)) {
