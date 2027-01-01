@@ -2,7 +2,7 @@
 //  • app files: served from cache, refreshed in the background (the app opens with no signal)
 //  • audio/ID?o=path: a downloaded copy if there is one, otherwise streamed from OneDrive (range by range, so seeking is instant)
 //  • art/ID.jpg: album covers from "Amber App Data/art", cached for good
-const VERSION = '20261227133805';
+const VERSION = '20261231234435';
 const SHELL = `amber-shell-${VERSION}`;
 const FOLDER = 'Amber App Data';
 const BASE = new URL('./', self.registration.scope).href;
@@ -26,13 +26,29 @@ self.addEventListener('message', (e) => {
   if (d.type === 'token' && waiting.has(d.id)) { waiting.get(d.id)(d.token); waiting.delete(d.id); }
   if (d.type === 'resolve') (d.items || []).forEach((it, i) => { downloadUrl(it.op).then((item) => { if (i < 2 && item?.url) warmHead(it.id, item); }).catch(() => {}); });
 });
+async function kvSet(k, v) { const db = await idb(); return new Promise((ok) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = ok; t.onerror = ok; }); }
+// Renew the sign-in right here. The page can't help when it's frozen, which iPhone does to it when
+// the screen is locked and the music is paused, so asking it made lock-screen play hang until unlock.
+let renewing = null;
+async function renew() {
+  const a = await kvGet('auth'); if (!a?.rt) return null;
+  try {
+    const r = await fetch(a.url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: a.cid, scope: a.scope, grant_type: 'refresh_token', refresh_token: a.rt }) });
+    const j = await r.json(); if (!r.ok || !j.access_token) return null;
+    const t = { access: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000 };
+    await kvSet('token', t); if (j.refresh_token) await kvSet('auth', { ...a, rt: j.refresh_token });
+    return t.access;
+  } catch { return null; }
+}
 async function token() {
   const t = await kvGet('token');
   if (t?.access && t.exp > Date.now()) return t.access;
+  const got = await (renewing ||= renew().finally(() => { renewing = null; }));
+  if (got) return got;
   for (const c of await self.clients.matchAll()) {
     const id = ++askN;
-    const got = await new Promise((ok) => { waiting.set(id, ok); c.postMessage({ type: 'need-token', id }); setTimeout(() => ok(null), 8000); });
-    if (got) return got;
+    const ans = await new Promise((ok) => { waiting.set(id, ok); c.postMessage({ type: 'need-token', id }); setTimeout(() => ok(null), 3000); });
+    if (ans) return ans;
   }
   return t?.access || null;
 }

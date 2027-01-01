@@ -23,6 +23,7 @@ const $ = (s) => document.querySelector(s);
 // ------------------------------------------------------------------ tiny key/value store the service worker can read too
 const idb = () => new Promise((ok, no) => { const r = indexedDB.open('amber', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 async function kvSet(k, v) { const db = await idb(); return new Promise((ok) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = ok; t.onerror = ok; }); }
+async function kvGet(k) { const db = await idb(); return new Promise((ok) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => ok(q.result); q.onerror = () => ok(null); }); }
 
 // ------------------------------------------------------------------ Microsoft sign-in (PKCE, no secrets anywhere)
 const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -36,12 +37,14 @@ async function signIn(silent = false) {
   const hint = LS.get('who'); if (hint) q.set('login_hint', hint);
   location.href = `${AUTH}/authorize?${q}`;
 }
+// the streaming worker renews the sign-in itself with this, because a locked iPhone freezes this page
+const saveAuth = (rt) => rt ? kvSet('auth', { rt, cid: clientId(), url: `${AUTH}/token`, scope: SCOPES }) : null;
 async function tokenCall(params) {
   const r = await fetch(`${AUTH}/token`, { signal: AbortSignal.timeout(20000), method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: clientId(), scope: SCOPES, ...params }) });
   const j = await r.json();
   if (!r.ok) throw Object.assign(new Error(j.error_description || j.error || 'sign-in failed'), { code: j.error });
   const tok = { access: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000, refresh: j.refresh_token || LS.get('tok')?.refresh };
-  LS.set('tok', tok); await kvSet('token', { access: tok.access, exp: tok.exp });
+  LS.set('tok', tok); await kvSet('token', { access: tok.access, exp: tok.exp }); await saveAuth(tok.refresh);
   return tok;
 }
 async function finishRedirect() {
@@ -56,6 +59,7 @@ async function finishRedirect() {
 }
 let refreshing = null;
 async function token() {
+  { const t0 = LS.get('tok'); if (!(t0?.access && t0.exp > Date.now())) { const k = await kvGet('token'), a = await kvGet('auth'); if (k?.access && k.exp > Date.now()) { LS.set('tok', { ...t0, access: k.access, exp: k.exp, refresh: a?.rt || t0?.refresh }); return k.access; } } }
   if (MOCK) return 'mock';
   const t = LS.get('tok');
   if (t?.access && t.exp > Date.now()) return t.access;
@@ -376,7 +380,7 @@ document.addEventListener('click', async (e) => {
   // tapping anywhere on the mini player (not its buttons) opens Now Playing
   const np = e.target.closest('body.phone #player .np');
   if (np && !e.target.closest('button') && !e.target.closest('[data-fullplayer]')) { e.preventDefault(); np.querySelector('[data-fullplayer]')?.click(); return; }
-  if (e.target.closest('[data-phone-signout]')) { LS.del('tok'); await kvSet('token', null); location.reload(); }
+  if (e.target.closest('[data-phone-signout]')) { LS.del('tok'); await kvSet('token', null); await kvSet('auth', null); location.reload(); }
   if (e.target.closest('[data-phone-refresh]')) { await uploadPending(); await checkUpdates(true); }
 });
 
@@ -457,7 +461,7 @@ async function checkUpdates(announce = false) {
   }
   if (MOCK) await kvSet('mock', MOCK);
   if (!LS.get('who') && tk && !MOCK) graph('/me?$select=userPrincipalName,mail').then((r) => r.json()).then((j) => j.userPrincipalName && LS.set('who', j.userPrincipalName)).catch(() => {});
-  await kvSet('token', { access: tk, exp: LS.get('tok')?.exp || 0 });
+  await kvSet('token', { access: tk, exp: LS.get('tok')?.exp || 0 }); await saveAuth(LS.get('tok')?.refresh);
 
   try {
     loadingScreen('Opening your library…');

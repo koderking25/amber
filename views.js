@@ -98,6 +98,7 @@ function recentItem(r) {
 }
 function statusBanner() {
   const st = S.status;
+  if (st.everyone) return '';   // Amber for everyone always streams from OneDrive: nothing to explain
   if (st.mode === 'cloud') return `<div class="banner" style="margin-top:26px">${icon('cloud', 26)}<div class="meta"><b>Streaming from OneDrive</b><span>Your SSD isn’t connected, so Amber is playing your original files straight from OneDrive.</span></div></div>`;
   if (st.mode === 'offline') return `<div class="banner" style="margin-top:26px">${icon('laptop', 26)}<div class="meta"><b>Playing from this Mac</b><span>No SSD and no internet — songs you’ve downloaded or played recently still work. Everything else is greyed out.</span></div><a class="pill-btn" href="#/downloads">Downloaded</a></div>`;
   if (st.ssd && !st.cloud?.connected) return `<div class="banner" style="margin-top:26px">${icon('cloud', 26)}<div class="meta"><b>Listen without your SSD</b><span>Connect OneDrive once and Amber will stream your music from the cloud whenever the SSD isn’t plugged in.</span></div><a class="pill-btn accent" href="#/settings">Set up</a></div>`;
